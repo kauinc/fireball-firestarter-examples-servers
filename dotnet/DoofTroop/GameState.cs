@@ -6,9 +6,12 @@ namespace DoofTroop
 {
     public class GameState
     {
+        public Fireball.Fireworks.Models.BaseMessage WalletContext { get; set; }
+
         public bool IsGameOver;
 
         public string CurrentRoundId;
+        public string RaceSessionId;
         public string RoundStatusSnapshot;
         public bool? TestMoneyOnly;
 
@@ -47,9 +50,11 @@ namespace DoofTroop
         public long PendingWinCents;
         public string SettleActionId;
         public Guid? LastWinId;
+        public DateTimeOffset? OperationStartedAt;
 
         public SettlementResult LastSettlement;
         public List<UndoSnapshot> UndoStack = new();
+        public HashSet<string> AppliedBetActions = new(StringComparer.Ordinal);
         public int BetSequence;
     }
 }
