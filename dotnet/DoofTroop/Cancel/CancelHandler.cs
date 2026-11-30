@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using DoofTroop.Wallet;
 using DoofTroop.Auth;
 using DoofTroop.Betting;
 using DoofTroop.Messages;
@@ -25,15 +26,17 @@ namespace DoofTroop.Cancel
     {
         private readonly IFireballLogger _logger;
         private readonly IFireworks _fireworks;
+        private readonly IWalletStore _wallet;
         private readonly ISupabaseRoundsClient _rounds;
 
         public CancelHandler(
             ILogger<CancelHandler> logger,
             IFireworks fireworks,
-            ISupabaseRoundsClient rounds)
+            ISupabaseRoundsClient rounds, IWalletStore wallet = null)
         {
             _logger = new FireballLogger(nameof(CancelHandler), logger);
             _fireworks = fireworks;
+            _wallet = wallet ?? new FireworksWalletStore(fireworks);
             _rounds = rounds;
         }
 
@@ -70,12 +73,15 @@ namespace DoofTroop.Cancel
                 return await Reject(message, "Supabase round is not CANCELLED.");
             }
 
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
                 return await Reject(message, bindError);
             }
+
+            if (state.CurrentRoundId != message.RoundId)
+                return await Reject(message, "Cancelled round does not own this wallet.");
 
             if (state.CurrentRoundId == message.RoundId
                 && state.WalletPhase == Constants.WalletPhase.Refunded)
@@ -90,13 +96,7 @@ namespace DoofTroop.Cancel
             if (state.CurrentRoundId == message.RoundId
                 && state.WalletPhase == Constants.WalletPhase.Refunding)
             {
-                if (!string.IsNullOrEmpty(state.SettleActionId)
-                    && state.SettleActionId != message.ActionId)
-                {
-                    return await Reject(message, "Refund already in progress.");
-                }
-
-                return await CompleteRefundingAsync(message, state, round);
+                return MessageResult.SuccessResult("Awaiting refund confirmation.", message.ActionId);
             }
 
             if (state.CurrentRoundId == message.RoundId
@@ -116,23 +116,22 @@ namespace DoofTroop.Cancel
                 && state.WalletPhase is Constants.WalletPhase.Pending
                 && (state.PendingBets?.Count ?? 0) > 0)
             {
-                // Never PlaceBet on a cancelled round — drop pending instead.
+                // Never PlaceBet on a cancelled round вЂ” drop pending instead.
                 state.PendingBets = new List<PlayerBet>();
                 state.UndoStack = new List<UndoSnapshot>();
                 state.WalletPhase = Constants.WalletPhase.Idle;
                 state.LockedStakeCents = 0;
-                await _fireworks.SaveGameState(message.GameSession, state);
+                await _wallet.SaveRequired(message.GameSession, state);
                 return await _fireworks.SendMessageToClient(
                     new RefundResultResponse(message, state, 0m));
             }
 
-            if (state.CurrentRoundId != message.RoundId
-                || state.WalletPhase is Constants.WalletPhase.Idle or Constants.WalletPhase.Rejected)
+            if (state.WalletPhase is Constants.WalletPhase.Idle or Constants.WalletPhase.Rejected)
             {
                 state.PendingBets = new List<PlayerBet>();
                 state.LockedBets = new List<PlayerBet>();
                 state.WalletPhase = Constants.WalletPhase.Idle;
-                await _fireworks.SaveGameState(message.GameSession, state);
+                await _wallet.SaveRequired(message.GameSession, state);
                 return await _fireworks.SendMessageToClient(
                     new RefundResultResponse(message, state, 0m));
             }
@@ -143,46 +142,34 @@ namespace DoofTroop.Cancel
             }
 
             if (state.WalletPhase != Constants.WalletPhase.Locked
-                || string.IsNullOrEmpty(state.OperatorBetId))
+                || string.IsNullOrWhiteSpace(state.OperatorBetId)
+                || state.FireworksBetId == null || state.FireworksRoundId == null
+                || state.LockedStakeCents <= 0)
             {
-                state.PendingBets = new List<PlayerBet>();
-                state.LockedBets = new List<PlayerBet>();
-                state.WalletPhase = Constants.WalletPhase.Idle;
-                state.LockedStakeCents = 0;
-                await _fireworks.SaveGameState(message.GameSession, state);
-                return await _fireworks.SendMessageToClient(
-                    new RefundResultResponse(message, state, 0m));
+                return await Reject(message, "Original stake identifiers or amount are unavailable.");
             }
 
             // Claim Refunding BEFORE PayWin.
             state.SettleActionId = message.ActionId;
             state.PendingWinCents = state.LockedStakeCents;
-            state.LastWinId ??= Guid.NewGuid();
+            state.LastWinId = Guid.NewGuid();
             state.WalletPhase = Constants.WalletPhase.Refunding;
+            state.OperationStartedAt = DateTimeOffset.UtcNow;
             state.LastActionId = message.ActionId;
             state.RoundStatusSnapshot = round.Status;
-            await _fireworks.SaveGameState(message.GameSession, state);
-
-            state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? state;
-            if (state.WalletPhase != Constants.WalletPhase.Refunding
-                || state.SettleActionId != message.ActionId)
+            if (!await _wallet.Save(message.GameSession, state))
             {
-                return await Reject(message, "Lost refund race; refund already claimed.");
+                return await Reject(message, "Could not persist the refund before paying it.");
             }
 
-            return await CompleteRefundingAsync(message, state, round);
+            return await SubmitRefundAsync(message, state);
         }
 
-        private async Task<MessageResult> CompleteRefundingAsync(
-            CancelRoundRequest message,
-            GameState state,
-            RoundRow round)
+        private async Task<MessageResult> SubmitRefundAsync(CancelRoundRequest message, GameState state)
         {
             var refundCents = state.PendingWinCents > 0 ? state.PendingWinCents : state.LockedStakeCents;
-            state.LastWinId ??= Guid.NewGuid();
 
-            _logger.Log(
-                $"Refunding cancelled round={message.RoundId} operatorBetId={state.OperatorBetId} cents={refundCents} winId={state.LastWinId}");
+            _logger.Log($"Submitting refund for round {message.RoundId}.");
 
             // Fireworks game CFs do not expose a dedicated Refund helper in common samples.
             // Returning the locked stake via PayWin restores the player balance through the
@@ -191,37 +178,13 @@ namespace DoofTroop.Cancel
                 FireballConstants.WinningType.SPIN,
                 state.OperatorBetId,
                 refundCents,
-                message,
+                RaceSessions.PaymentContext(message, state),
                 betId: state.FireworksBetId,
                 roundId: state.FireworksRoundId,
                 roundClosed: true,
                 winId: state.LastWinId);
 
-            if (win?.WinId != null)
-            {
-                state.LastWinId = win.WinId;
-            }
-
-            state.WalletPhase = Constants.WalletPhase.Refunded;
-            state.PendingWinCents = 0;
-            state.Balance += refundCents;
-            // Keep board in LastRoundBets so RGS replay still shows the cancelled stake.
-            state.LastRoundBets = BetMath.CloneBets(state.LockedBets);
-            state.PendingBets = new List<PlayerBet>();
-            state.LockedBets = new List<PlayerBet>();
-            state.LastActionId = message.ActionId;
-            state.RoundStatusSnapshot = round.Status;
-
-            await ReplayPersistence.SaveAsync(
-                _fireworks,
-                message.GameSession,
-                state,
-                message.ReplayId);
-            return await _fireworks.SendMessageToClient(
-                new RefundResultResponse(
-                    message,
-                    state,
-                    BetMode.FromRgsAmount(message, refundCents)));
+            return win ?? MessageResult.ErrorResult("Refund outcome unknown.", message.ActionId);
         }
 
         private async Task<MessageResult> Reject(BaseMessage message, string text)

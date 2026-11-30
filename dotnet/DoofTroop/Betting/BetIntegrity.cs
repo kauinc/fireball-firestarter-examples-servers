@@ -18,6 +18,34 @@ namespace DoofTroop.Betting
             && Constants.BetTargetTypes.All.Any(t =>
                 string.Equals(t, type, StringComparison.Ordinal));
 
+        public static bool IsValidTarget(BetTarget target) => target?.Type switch
+        {
+            Constants.BetTargetTypes.Doof => Constants.DoofColors.Contains(target.Color)
+                && Constants.DoofPatterns.Contains(target.Pattern),
+            Constants.BetTargetTypes.Color => Constants.DoofColors.Contains(target.Color),
+            Constants.BetTargetTypes.Pattern => Constants.DoofPatterns.Contains(target.Pattern),
+            Constants.BetTargetTypes.Accessory => Constants.DoofAccessories.Contains(target.Accessory),
+            Constants.BetTargetTypes.Combo or Constants.BetTargetTypes.CrazyCombo => true,
+            Constants.BetTargetTypes.Split => IsValidSplit(target),
+            _ => false
+        };
+
+        private static bool IsValidSplit(BetTarget target)
+        {
+            if (target.Coverage is not (2 or 4) || target.Cells?.Count != target.Coverage)
+                return false;
+            var cells = new HashSet<(int Color, int Pattern)>();
+            foreach (var cell in target.Cells)
+            {
+                var color = Array.IndexOf(Constants.DoofColors, cell?.Color);
+                var pattern = Array.IndexOf(Constants.DoofPatterns, cell?.Pattern);
+                if (color < 0 || pattern < 0 || !cells.Add((color, pattern))) return false;
+            }
+            var width = cells.Max(cell => cell.Color) - cells.Min(cell => cell.Color) + 1;
+            var height = cells.Max(cell => cell.Pattern) - cells.Min(cell => cell.Pattern) + 1;
+            return width <= 2 && height <= 2 && width * height == target.Coverage;
+        }
+
         public static bool IsValidComboPick(ComboPick pick)
         {
             if (pick == null) return true;
@@ -76,7 +104,7 @@ namespace DoofTroop.Betting
 
             foreach (var bet in state.PendingBets ?? Enumerable.Empty<PlayerBet>())
             {
-                if (bet?.Target == null || !IsAllowedTargetType(bet.Target.Type))
+                if (!IsValidTarget(bet?.Target))
                 {
                     return "Invalid bet target.";
                 }

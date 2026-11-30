@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using DoofTroop.Wallet;
 using DoofTroop.Auth;
 using DoofTroop.Betting;
 using DoofTroop.Cancel;
@@ -27,6 +28,7 @@ namespace DoofTroop.Lock
     {
         private readonly IFireballLogger _logger;
         private readonly IFireworks _fireworks;
+        private readonly IWalletStore _wallet;
         private readonly ISupabaseRoundsClient _rounds;
         private readonly ICancelHandler _cancel;
 
@@ -34,10 +36,11 @@ namespace DoofTroop.Lock
             ILogger<LockHandler> logger,
             IFireworks fireworks,
             ISupabaseRoundsClient rounds,
-            ICancelHandler cancel)
+            ICancelHandler cancel, IWalletStore wallet = null)
         {
             _logger = new FireballLogger(nameof(LockHandler), logger);
             _fireworks = fireworks;
+            _wallet = wallet ?? new FireworksWalletStore(fireworks);
             _rounds = rounds;
             _cancel = cancel;
         }
@@ -54,7 +57,7 @@ namespace DoofTroop.Lock
                 return await Reject(message, "roundId is required.");
             }
 
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
@@ -69,6 +72,7 @@ namespace DoofTroop.Lock
                 if (lockedRound != null && lockedRound.IsCancelled())
                 {
                     _logger.Log($"Lock on CANCELLED locked round={roundId}; routing to cancel.");
+                    await _wallet.SaveRequired(message.GameSession, state);
                     return await _cancel.CancelRoundFrom(message, roundId);
                 }
 
@@ -135,6 +139,7 @@ namespace DoofTroop.Lock
             if (round.IsCancelled())
             {
                 _logger.Log($"Lock on CANCELLED round={roundId}; routing to cancel.");
+                await _wallet.SaveRequired(message.GameSession, state);
                 return await _cancel.CancelRoundFrom(message, roundId);
             }
 
@@ -157,7 +162,7 @@ namespace DoofTroop.Lock
             if (pending.Count == 0)
             {
                 state.WalletPhase = Constants.WalletPhase.Idle;
-                await _fireworks.SaveGameState(message.GameSession, state);
+                await _wallet.SaveRequired(message.GameSession, state);
                 return await Reject(message, "No pending bets to lock.");
             }
 
@@ -178,44 +183,39 @@ namespace DoofTroop.Lock
             state.RoundStatusSnapshot = round.Status;
             state.TestMoneyOnly = round.TestMoneyOnly;
             state.WalletPhase = Constants.WalletPhase.Locking;
+            state.OperationStartedAt = DateTimeOffset.UtcNow;
             state.LastActionId = message.ActionId;
             state.LockedBets = BetMath.CloneBets(pending);
             state.LockedStakeCents = stakeRgs;
             state.LockedBetsHash = BetIntegrity.ComputeBetsHash(state.LockedBets);
             state.Currency = state.BoundCurrency ?? message.Currency ?? state.Currency;
             state.GameMode = state.BoundGameMode ?? message.GameMode ?? state.GameMode;
-            state.FireworksBetId = null;
-            state.FireworksRoundId = null;
+            state.FireworksBetId = Guid.NewGuid();
+            state.FireworksRoundId = Guid.NewGuid();
             state.OperatorBetId = null;
             state.LastWinId = null;
             state.PendingWinCents = 0;
             state.SettleActionId = null;
 
-            await _fireworks.SaveGameState(message.GameSession, state);
-
-            // Re-check claim after durable Locking write.
-            state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? state;
-            if (state.WalletPhase != Constants.WalletPhase.Locking
-                || state.LastActionId != message.ActionId)
+            if (!await _wallet.Save(message.GameSession, state))
             {
-                return await Reject(message, "Lost lock race; lock already claimed.");
+                return await Reject(message, "Could not persist the stake before placing it.");
             }
 
             _logger.Log($"PlaceBet round={roundId} stakeRgs={stakeRgs} mode={message.GameMode}");
-            return await _fireworks.PlaceBet(FireballConstants.BetType.SPIN, stakeRgs, message);
+            return await _fireworks.PlaceBet(FireballConstants.BetType.SPIN, stakeRgs, RaceSessions.PaymentContext(message, state),
+                betId: state.FireworksBetId, roundId: state.FireworksRoundId);
         }
 
         public async Task<MessageResult> OnBetPlaced(IntegrationBetPlaced message)
         {
-            _logger.Log($"bet-placed: {message.ToJson()}");
-
             var validation = await _fireworks.ValidateMessage(message);
             if (!validation.IsValid)
             {
                 return validation.ErrorSentResult;
             }
 
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
@@ -228,9 +228,9 @@ namespace DoofTroop.Lock
                 return await _fireworks.SendMessageToClient(new BetsLockedResponse(message, state));
             }
 
-            if (state.WalletPhase != Constants.WalletPhase.Locking)
+            if (!MatchesPendingLock(state, message))
             {
-                return await Reject(message, $"Unexpected bet-placed in phase {state.WalletPhase}.");
+                return MessageResult.ErrorResult("Bet confirmation does not match the pending stake.", message.ActionId);
             }
 
             if (message.Amount != state.LockedStakeCents)
@@ -240,7 +240,15 @@ namespace DoofTroop.Lock
                 return await Reject(message, "Bet amount does not match locked stake.");
             }
 
+            if (_wallet is RoundWalletStore
+                && (string.IsNullOrWhiteSpace(message.OperatorBetId)
+                    || !message.BetId.HasValue || !message.RoundId.HasValue
+                    || (state.FireworksBetId != null && state.FireworksBetId != message.BetId)
+                    || (state.FireworksRoundId != null && state.FireworksRoundId != message.RoundId)))
+                return MessageResult.ErrorResult("Bet confirmation identifiers do not match.", message.ActionId);
+
             state.WalletPhase = Constants.WalletPhase.Locked;
+            state.OperationStartedAt = null;
             state.OperatorBetId = message.OperatorBetId;
             state.FireworksBetId = message.BetId ?? state.FireworksBetId;
             state.FireworksRoundId = message.RoundId ?? state.FireworksRoundId;
@@ -253,17 +261,31 @@ namespace DoofTroop.Lock
             state.PendingBets = new List<PlayerBet>();
             state.UndoStack = new List<UndoSnapshot>();
 
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await _wallet.SaveRequired(message.GameSession, state);
             return await _fireworks.SendMessageToClient(new BetsLockedResponse(message, state));
         }
 
         public async Task<MessageResult> OnBetRejected(ErrorMessage message)
         {
-            _logger.LogError($"bet-place-rejected: {message.ToJson()}");
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
-            SessionGuard.ValidateAndApply(state, message);
+            var validation = await _fireworks.ValidateMessage(message);
+            if (!validation.IsValid)
+            {
+                return validation.ErrorSentResult;
+            }
+
+            var state = await _wallet.Load(message.GameSession);
+            if (SessionGuard.ValidateAndApply(state, message) is { } bindError)
+            {
+                return MessageResult.ErrorResult(bindError, message.ActionId);
+            }
+
+            if (!MatchesPendingLock(state, message))
+            {
+                return MessageResult.ErrorResult("Bet rejection does not match the pending stake.", message.ActionId);
+            }
 
             state.WalletPhase = Constants.WalletPhase.Rejected;
+            state.OperationStartedAt = null;
             state.PendingBets = new List<PlayerBet>();
             state.LockedBets = new List<PlayerBet>();
             state.LockedStakeCents = 0;
@@ -277,14 +299,19 @@ namespace DoofTroop.Lock
                 state.Balance = message.Balance.Value;
             }
 
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await _wallet.SaveRequired(message.GameSession, state);
             return await _fireworks.SendErrorToClient(
                 new ErrorMessage(
                     Constants.Messages.BetsRejected,
                     message.Code,
-                    message.Reason ?? "Bet placement rejected.",
+                    "Bet placement rejected.",
                     message));
         }
+
+        private static bool MatchesPendingLock(GameState state, BaseMessage message) =>
+            state.WalletPhase == Constants.WalletPhase.Locking
+            && !string.IsNullOrWhiteSpace(state.LastActionId)
+            && string.Equals(state.LastActionId, message.ActionId, StringComparison.Ordinal);
 
         private async Task<MessageResult> Reject(BaseMessage message, string text)
         {

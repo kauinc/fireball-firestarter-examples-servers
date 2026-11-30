@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using DoofTroop.Wallet;
 using DoofTroop.Auth;
 using DoofTroop.Betting;
 using DoofTroop.Cancel;
@@ -27,6 +28,7 @@ namespace DoofTroop.Settlement
     {
         private readonly IFireballLogger _logger;
         private readonly IFireworks _fireworks;
+        private readonly IWalletStore _wallet;
         private readonly ISupabaseRoundsClient _rounds;
         private readonly IPaytableService _paytable;
         private readonly ILockHandler _lockHandler;
@@ -38,10 +40,11 @@ namespace DoofTroop.Settlement
             ISupabaseRoundsClient rounds,
             IPaytableService paytable,
             ILockHandler lockHandler,
-            ICancelHandler cancel)
+            ICancelHandler cancel, IWalletStore wallet = null)
         {
             _logger = new FireballLogger(nameof(SettlementHandler), logger);
             _fireworks = fireworks;
+            _wallet = wallet ?? new FireworksWalletStore(fireworks);
             _rounds = rounds;
             _paytable = paytable;
             _lockHandler = lockHandler;
@@ -55,7 +58,7 @@ namespace DoofTroop.Settlement
                 return await Reject(message, "roundId is required.");
             }
 
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
@@ -75,55 +78,17 @@ namespace DoofTroop.Settlement
                         state.Balance));
             }
 
-            // Resume / reject concurrent settle while Paying.
             if (state.CurrentRoundId == message.RoundId
                 && state.WalletPhase == Constants.WalletPhase.Paying)
             {
-                if (!string.IsNullOrEmpty(state.SettleActionId)
-                    && state.SettleActionId != message.ActionId)
-                {
-                    return await Reject(message, "Settlement already in progress.");
-                }
-
-                return await CompletePayingAsync(message, state);
+                return MessageResult.SuccessResult("Awaiting payment confirmation.", message.ActionId);
             }
 
             if (state.WalletPhase == Constants.WalletPhase.Rejected
                 && state.CurrentRoundId == message.RoundId)
             {
-                return await Reject(message, "No locked bets — place-bet was rejected.");
+                return await Reject(message, "No locked bets вЂ” place-bet was rejected.");
             }
-
-            var earlyRound = await _rounds.GetRoundByIdAsync(message.RoundId);
-            if (earlyRound != null && earlyRound.IsCancelled())
-            {
-                _logger.Log($"Settle on CANCELLED round={message.RoundId}; routing to cancel.");
-                return await _cancel.CancelRoundFrom(message, message.RoundId);
-            }
-
-            // Dual-trigger: lock if not yet locked.
-            if (state.CurrentRoundId == message.RoundId
-                && state.WalletPhase is Constants.WalletPhase.Pending or Constants.WalletPhase.Idle
-                && (state.PendingBets?.Count ?? 0) > 0)
-            {
-                var lockResult = await _lockHandler.EnsureLockedAsync(message, message.RoundId);
-                if (lockResult != null && lockResult.IsError())
-                {
-                    return lockResult;
-                }
-
-                state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? state;
-                SessionGuard.ValidateAndApply(state, message);
-                if (state.WalletPhase != Constants.WalletPhase.Locked)
-                {
-                    return MessageResult.SuccessResult(
-                        "Lock initiated; retry settle after bets-locked.",
-                        message.ActionId);
-                }
-            }
-
-            state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? state;
-            SessionGuard.ValidateAndApply(state, message);
 
             if (state.CurrentRoundId != message.RoundId
                 || state.WalletPhase != Constants.WalletPhase.Locked
@@ -132,6 +97,10 @@ namespace DoofTroop.Settlement
             {
                 return await Reject(message, "No locked bets for this round.");
             }
+
+            if (string.IsNullOrWhiteSpace(state.OperatorBetId)
+                || state.FireworksBetId == null || state.FireworksRoundId == null)
+                return await Reject(message, "Original stake identifiers are unavailable.");
 
             var round = await _rounds.GetRoundByIdAsync(message.RoundId);
             if (round == null)
@@ -154,29 +123,18 @@ namespace DoofTroop.Settlement
             if (round.IsCancelled())
             {
                 _logger.Log($"Settle on CANCELLED round={message.RoundId}; routing to cancel.");
-                return await _cancel.CancelRoundFrom(message, message.RoundId);
+                return await Reject(message, "Race was cancelled before payout.");
             }
 
-            if (!round.HasPodiumSignal())
+            if (!round.IsReadyToSettle())
             {
-                return await Reject(message, "Podium has not started yet.");
+                return await Reject(message, "Official result is not ready for settlement.");
             }
 
             var official = round.PlacementIndexes();
             if (official == null || official.Count < 3)
             {
                 return await Reject(message, "Official placements are missing or invalid.");
-            }
-
-            // Client ClaimedPlacements / BetsHash are advisory only; payout uses server state.
-            if (message.ClaimedPlacements != null && message.ClaimedPlacements.Count > 0)
-            {
-                if (!_paytable.PlacementsEqual(message.ClaimedPlacements, official))
-                {
-                    _logger.LogError(
-                        $"Placement mismatch round={message.RoundId} claimed=[{string.Join(",", message.ClaimedPlacements)}] official=[{string.Join(",", official)}]");
-                    return await Reject(message, "Claimed placements do not match Supabase.");
-                }
             }
 
             var winners = _paytable.WinnersFromPlacements(official.Cast<object>().ToList());
@@ -194,6 +152,12 @@ namespace DoofTroop.Settlement
             settlement.OfficialPlacements = official.ToArray();
 
             var winRgs = BetMode.ToRgsAmount(message, settlement.TotalWin);
+            if (winRgs > 0 && !BetMode.IsCoins(message)
+                && (message.GetServerVariables<ServerVars>()?.exposure_max is not > 0
+                    || BetMode.ExposureCurrencyRate(message) <= 0))
+            {
+                return await Reject(message, "Required payout limits are unavailable.");
+            }
             var (cappedWin, wasCapped) = BetMode.ApplyExposureCap(message, winRgs);
             if (wasCapped)
             {
@@ -208,18 +172,14 @@ namespace DoofTroop.Settlement
             state.LastActionId = message.ActionId;
             state.SettleActionId = message.ActionId;
             state.PendingWinCents = winRgs;
-            state.LastWinId ??= Guid.NewGuid();
+            state.LastWinId = Guid.NewGuid();
             state.RoundStatusSnapshot = round.Status;
             state.TestMoneyOnly = round.TestMoneyOnly;
             state.WalletPhase = Constants.WalletPhase.Paying;
-            await _fireworks.SaveGameState(message.GameSession, state);
-
-            // Re-read: only the claim owner may PayWin.
-            state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? state;
-            if (state.WalletPhase != Constants.WalletPhase.Paying
-                || state.SettleActionId != message.ActionId)
+            state.OperationStartedAt = DateTimeOffset.UtcNow;
+            if (!await _wallet.Save(message.GameSession, state))
             {
-                return await Reject(message, "Lost settlement race; settlement already claimed.");
+                return await Reject(message, "Could not persist the settlement before paying it.");
             }
 
             return await CompletePayingAsync(message, state);
@@ -233,7 +193,6 @@ namespace DoofTroop.Settlement
             }
 
             var winRgs = state.PendingWinCents;
-            state.LastWinId ??= Guid.NewGuid();
 
             _logger.Log(
                 $"PayWin round={message.RoundId} winRgs={winRgs} mode={message.GameMode} winId={state.LastWinId}");
@@ -242,28 +201,28 @@ namespace DoofTroop.Settlement
                 FireballConstants.WinningType.SPIN,
                 state.OperatorBetId,
                 winRgs,
-                message,
+                RaceSessions.PaymentContext(message, state),
                 betId: state.FireworksBetId,
                 roundId: state.FireworksRoundId,
                 roundClosed: true,
                 winId: state.LastWinId);
 
-            if (win?.WinId != null)
-            {
-                state.LastWinId = win.WinId;
-            }
+            return win ?? MessageResult.ErrorResult("Payment outcome unknown.", message.ActionId);
+        }
 
+        private async Task<MessageResult> FinishSettlement(BaseMessage message, GameState state)
+        {
             state.WalletPhase = Constants.WalletPhase.Settled;
+            state.OperationStartedAt = null;
             state.PendingWinCents = 0;
             state.LastRoundBets = BetMath.CloneBets(state.LockedBets);
             state.CarryForwardBets = state.LockedBets
                 .Where(b => state.LastSettlement.ById.TryGetValue(b.Id, out var o) && o.Won)
                 .Select(BetMath.CloneBet)
                 .ToList();
-            state.Balance += winRgs;
-
             await ReplayPersistence.SaveAsync(
                 _fireworks,
+                _wallet,
                 message.GameSession,
                 state,
                 message.ReplayId);
@@ -277,15 +236,13 @@ namespace DoofTroop.Settlement
 
         public async Task<MessageResult> OnWinConfirmed(IntegrationWinningPaid message)
         {
-            _logger.Log($"winning-paid: {message.ToJson()}");
-
             var validation = await _fireworks.ValidateMessage(message);
             if (!validation.IsValid)
             {
                 return validation.ErrorSentResult;
             }
 
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
@@ -293,39 +250,46 @@ namespace DoofTroop.Settlement
                 return MessageResult.ErrorResult(bindError, message.ActionId);
             }
 
-            if (state.LastWinId.HasValue
-                && message.WinId.HasValue
-                && state.LastWinId != message.WinId)
+            if (state.LastWinId == null || state.LastWinId != message.WinId
+                || string.IsNullOrEmpty(state.OperatorBetId) || state.OperatorBetId != message.OperatorBetId
+                || state.FireworksBetId == null || state.FireworksBetId != message.BetId
+                || state.FireworksRoundId == null || state.FireworksRoundId != message.RoundId
+                || state.SettleActionId != message.ActionId)
             {
-                _logger.LogError(
-                    $"winning-paid winId mismatch state={state.LastWinId} msg={message.WinId}");
-                return MessageResult.ErrorResult("Win id mismatch.", message.ActionId);
+                return MessageResult.ErrorResult("Payment confirmation does not match the pending operation.", message.ActionId);
             }
 
-            if (!string.IsNullOrEmpty(state.OperatorBetId)
-                && !string.IsNullOrEmpty(message.OperatorBetId)
-                && !string.Equals(state.OperatorBetId, message.OperatorBetId, StringComparison.Ordinal))
+            if (state.WalletPhase is Constants.WalletPhase.Settled or Constants.WalletPhase.Refunded)
             {
-                return MessageResult.ErrorResult("Operator bet id mismatch.", message.ActionId);
+                return MessageResult.SuccessResult("Payment already confirmed.", message.ActionId);
+            }
+            if (state.PendingWinCents != message.Amount)
+            {
+                return MessageResult.ErrorResult("Payment confirmation amount does not match.", message.ActionId);
             }
 
             state.Balance = message.Balance;
-            if (message.WinId.HasValue)
+            if (state.WalletPhase == Constants.WalletPhase.Paying && state.LastSettlement != null)
+                return await FinishSettlement(message, state);
+
+            if (state.WalletPhase == Constants.WalletPhase.Refunding)
             {
-                state.LastWinId = message.WinId;
+                var refunded = BetMode.FromRgsAmount(message, state.PendingWinCents);
+                state.WalletPhase = Constants.WalletPhase.Refunded;
+                state.OperationStartedAt = null;
+                state.PendingWinCents = 0;
+                state.LastRoundBets = BetMath.CloneBets(state.LockedBets);
+                state.PendingBets.Clear();
+                state.LockedBets.Clear();
+                await ReplayPersistence.SaveAsync(_fireworks, _wallet, message.GameSession, state, message.ReplayId);
+                return await _fireworks.SendMessageToClient(new RefundResultResponse(message, state, refunded));
             }
 
-            await ReplayPersistence.SaveAsync(
-                _fireworks,
-                message.GameSession,
-                state,
-                message.ReplayId);
-            return MessageResult.SuccessResult("Win confirmed", message.ActionId);
+            return MessageResult.ErrorResult("Unexpected payment phase.", message.ActionId);
         }
 
         public async Task<MessageResult> OnWinRejected(ErrorMessage message)
         {
-            _logger.LogError($"winning-pay-rejected: {message.ToJson()}");
             const string messageText = "Win pay was rejected.";
             return await _fireworks.SendErrorToClient(
                 new ErrorMessage(

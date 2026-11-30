@@ -68,8 +68,6 @@ namespace DoofTroop.Messages
     public class SettleRoundRequest : BaseMessage
     {
         public string RoundId;
-        public List<int> ClaimedPlacements;
-        public string BetsHash;
     }
 
     public class CancelRoundRequest : BaseMessage

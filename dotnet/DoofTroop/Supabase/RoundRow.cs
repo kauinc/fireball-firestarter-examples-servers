@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -94,6 +95,12 @@ namespace DoofTroop.Supabase
 
         public bool HasPodiumSignal() =>
             PodiumTransitionStartedAt.HasValue || PodiumEnteredAt.HasValue;
+
+        public bool IsReadyToSettle() =>
+            (Status is Constants.RoundStatus.ResultsRecorded or Constants.RoundStatus.Finished)
+            && HasPodiumSignal()
+            && PlacementIndexes() is { } indexes
+            && indexes.Take(3).Distinct().Count() == 3;
 
         public bool IsCancelled() => Status == Constants.RoundStatus.Cancelled;
     }

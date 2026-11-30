@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using DoofTroop.Wallet;
 using DoofTroop.Auth;
 using DoofTroop.Messages;
 using DoofTroop.Supabase;
@@ -28,15 +29,19 @@ namespace DoofTroop.Betting
     {
         private readonly IFireballLogger _logger;
         private readonly IFireworks _fireworks;
+        private readonly IWalletStore _wallet;
+        private readonly RaceSessions _raceSessions;
         private readonly ISupabaseRoundsClient _rounds;
 
         public BettingHandler(
             ILogger<BettingHandler> logger,
             IFireworks fireworks,
-            ISupabaseRoundsClient rounds)
+            ISupabaseRoundsClient rounds, IWalletStore wallet = null, RaceSessions raceSessions = null)
         {
             _logger = new FireballLogger(nameof(BettingHandler), logger);
             _fireworks = fireworks;
+            _wallet = wallet ?? new FireworksWalletStore(fireworks);
+            _raceSessions = raceSessions;
             _rounds = rounds;
         }
 
@@ -50,7 +55,7 @@ namespace DoofTroop.Betting
                 return await Reject(message, "Missing bet target.");
             }
 
-            if (!BetIntegrity.IsAllowedTargetType(message.Target.Type))
+            if (!BetIntegrity.IsValidTarget(message.Target))
             {
                 return await Reject(message, "Invalid bet target.");
             }
@@ -71,8 +76,11 @@ namespace DoofTroop.Betting
                 return await Reject(message, "Crazy combo picks are incomplete.");
             }
 
-            PushUndo(state);
             var metal = string.IsNullOrWhiteSpace(message.Metal) ? "gold" : message.Metal;
+            if (metal is not ("gold" or "silver" or "bronze"))
+                return await Reject(message, "Invalid chip metal.");
+
+            PushUndo(state);
             var key = BetMath.BetTargetKey(message.Target);
             var existing = state.PendingBets.FirstOrDefault(b => b.Key == key);
             if (existing == null)
@@ -104,7 +112,7 @@ namespace DoofTroop.Betting
             }
 
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -135,7 +143,7 @@ namespace DoofTroop.Betting
             }
 
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -149,7 +157,7 @@ namespace DoofTroop.Betting
             state.ComboPick = null;
             state.CrazyComboPicks = EmptyCrazyPicks();
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -185,7 +193,7 @@ namespace DoofTroop.Betting
             }
 
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -215,7 +223,7 @@ namespace DoofTroop.Betting
             }
 
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -244,7 +252,7 @@ namespace DoofTroop.Betting
                 : EmptyCrazyPicks();
 
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -261,7 +269,7 @@ namespace DoofTroop.Betting
             PushUndo(state);
             state.ComboPick = message.ComboPick;
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -278,7 +286,7 @@ namespace DoofTroop.Betting
             PushUndo(state);
             state.CrazyComboPicks = message.CrazyComboPicks ?? EmptyCrazyPicks();
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -287,7 +295,7 @@ namespace DoofTroop.Betting
             var (state, error) = await LoadEditableState(message, message.RoundId);
             if (error != null) return error;
 
-            // Ignore client Bets — only server CarryForwardBets may be restored.
+            // Ignore client Bets вЂ” only server CarryForwardBets may be restored.
             PushUndo(state);
             var source = state.CarryForwardBets ?? new List<PlayerBet>();
 
@@ -328,7 +336,7 @@ namespace DoofTroop.Betting
             }
 
             MarkPending(state, message.RoundId);
-            await _fireworks.SaveGameState(message.GameSession, state);
+            await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
         }
 
@@ -340,6 +348,9 @@ namespace DoofTroop.Betting
             {
                 return (null, await Reject(message, "roundId is required."));
             }
+
+            var validation = await _fireworks.ValidateMessage(message);
+            if (!validation.IsValid) return (null, validation.ErrorSentResult);
 
             var round = await _rounds.GetRoundByIdAsync(roundId);
             if (round == null)
@@ -358,11 +369,34 @@ namespace DoofTroop.Betting
                 return (null, await Reject(message, "Betting is closed for this round."));
             }
 
-            var state = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
                 return (null, await Reject(message, bindError));
+            }
+
+            if (_wallet is RoundWalletStore)
+            {
+                if (state.WalletContext == null
+                    || !System.String.Equals(state.BoundPlayerId, message.PlayerId, System.StringComparison.Ordinal)
+                    || !System.String.Equals(state.WalletContext.GameSession, message.GameSession, System.StringComparison.Ordinal)
+                    || !System.String.Equals(state.WalletContext.OperatorId, message.OperatorId, System.StringComparison.Ordinal)
+                    || !System.String.Equals(state.WalletContext.OperatorPlayerId, message.OperatorPlayerId, System.StringComparison.Ordinal)
+                    || !System.String.Equals(state.WalletContext.OperatorPlayerSession, message.OperatorPlayerSession, System.StringComparison.Ordinal))
+                {
+                    return (null, await Reject(message, "Re-authenticate to place bets."));
+                }
+
+                var actionId = message.ActionId;
+                var name = message.Name;
+                var timestamp = message.MessageTimestamp;
+                var sequence = message.MessageClientDeviceSequence;
+                message.CopyBaseParams(state.WalletContext);
+                message.ActionId = actionId;
+                message.Name = name;
+                message.MessageTimestamp = timestamp;
+                message.MessageClientDeviceSequence = sequence;
             }
 
             var testError = RoundAccess.ValidateTestMoney(round, BetMode.IsCoins(message));
@@ -371,7 +405,7 @@ namespace DoofTroop.Betting
                 return (null, await Reject(message, testError));
             }
 
-            // Always block edits while wallet is claimed — regardless of roundId.
+            // Always block edits while wallet is claimed вЂ” regardless of roundId.
             if (state.WalletPhase is Constants.WalletPhase.Locking
                 or Constants.WalletPhase.Locked
                 or Constants.WalletPhase.Paying
@@ -379,6 +413,9 @@ namespace DoofTroop.Betting
             {
                 return (null, await Reject(message, $"Cannot edit bets in phase {state.WalletPhase}."));
             }
+
+            if (state.CurrentRoundId != roundId && state.WalletPhase == Constants.WalletPhase.Pending)
+                return (null, await Reject(message, "Previous round is awaiting settlement."));
 
             if (!string.IsNullOrEmpty(state.CurrentRoundId)
                 && state.CurrentRoundId != roundId
@@ -388,7 +425,7 @@ namespace DoofTroop.Betting
                     or Constants.WalletPhase.Refunded
                     or Constants.WalletPhase.Rejected)
             {
-                // New betting round — reset board for the new id.
+                // New betting round вЂ” reset board for the new id.
                 state.PendingBets = new List<PlayerBet>();
                 state.UndoStack = new List<UndoSnapshot>();
                 state.ComboPick = null;
@@ -404,12 +441,30 @@ namespace DoofTroop.Betting
                 state.PendingWinCents = 0;
                 state.SettleActionId = null;
                 state.LastWinId = null;
+                state.RaceSessionId = null;
+                state.AppliedBetActions.Clear();
             }
+
+            state.AppliedBetActions ??= new HashSet<string>(System.StringComparer.Ordinal);
+            if (!System.Guid.TryParse(message.ActionId, out var action))
+                return (null, await Reject(message, "Invalid bet action id."));
+            if (state.AppliedBetActions.Contains(action.ToString("D")))
+                return (null, await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state)));
+            if (state.AppliedBetActions.Count >= 4096)
+                return (null, await Reject(message, "Bet action limit reached for this round."));
+            state.AppliedBetActions.Add(action.ToString("D"));
 
             state.CurrentRoundId = roundId;
             state.RoundStatusSnapshot = round.Status;
             state.TestMoneyOnly = round.TestMoneyOnly;
             return (state, null);
+        }
+
+        private async Task SaveBoard(BaseMessage message, GameState state)
+        {
+            if (_raceSessions != null && state.WalletPhase == Constants.WalletPhase.Pending && state.RaceSessionId == null)
+                await _raceSessions.Register(message, state);
+            await _wallet.SaveRequired(message.GameSession, state);
         }
 
         private static void MarkPending(GameState state, string roundId)

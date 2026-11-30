@@ -1,4 +1,6 @@
 using System.Threading.Tasks;
+using DoofTroop.Wallet;
+using Fireball.Fireworks.MultiplayerModule;
 using Fireball.Fireworks;
 using Fireball.Fireworks.Core;
 using Fireball.Fireworks.Models;
@@ -9,7 +11,7 @@ namespace DoofTroop.Auth
     public interface IAuth
     {
         Task<MessageResult> TryAuth(AuthMessage message);
-        Task<MessageResult> OnAuthSuccess(SessionMessage message);
+        Task<MessageResult> OnAuthSuccess(SessionMessage<GameState> message);
         Task<MessageResult> OnAuthReject(ErrorMessage error);
         Task<MessageResult> OnDisconnected(BaseMessage message);
     }
@@ -18,71 +20,96 @@ namespace DoofTroop.Auth
     {
         private readonly IFireballLogger _logger;
         private readonly IFireworks _fireworks;
+        private readonly IWalletStore _wallet;
+        private readonly IMultiplayer _multiplayer;
 
-        public Auth(ILogger<Auth> logger, IFireworks fireworks)
+        public Auth(ILogger<Auth> logger, IFireworks fireworks, IWalletStore wallet = null, IMultiplayer multiplayer = null)
         {
             _logger = new FireballLogger(nameof(Auth), logger);
             _fireworks = fireworks;
+            _wallet = wallet ?? new FireworksWalletStore(fireworks);
+            _multiplayer = multiplayer;
         }
 
         public async Task<MessageResult> TryAuth(AuthMessage message)
         {
-            _logger.Log($"authenticate: {message.ToJson()}");
             return await _fireworks.Authenticate(message);
         }
 
-        public async Task<MessageResult> OnAuthSuccess(SessionMessage message)
+        public async Task<MessageResult> OnAuthSuccess(SessionMessage<GameState> message)
         {
-            _logger.Log($"session: {message.ToJson()}");
+            if (string.IsNullOrWhiteSpace(message.GameId) || string.IsNullOrWhiteSpace(message.Environment)
+                || string.IsNullOrWhiteSpace(message.GameMode) || string.IsNullOrWhiteSpace(message.Currency)
+                || string.IsNullOrWhiteSpace(message.OperatorId) || string.IsNullOrWhiteSpace(message.OperatorPlayerId)
+                || string.IsNullOrWhiteSpace(message.OperatorPlayerSession))
+                return MessageResult.ErrorResult("Incomplete verified session.", message.ActionId);
 
+            if (message.GameSession != null && _wallet is RoundWalletStore)
+            {
+                var selected = await _fireworks.GetGameSession(message.GameSession)
+                    ?? throw new System.InvalidOperationException("Selected session unavailable.");
+                if (!string.IsNullOrEmpty(selected.ExternalSessionId))
+                {
+                    var race = selected.ParseGameState<RaceSessionState>();
+                    if (message.PlayerId == null || race?.Wallets.TryGetValue(message.PlayerId, out var walletId) != true)
+                        return MessageResult.ErrorResult("Personal wallet not found.", message.ActionId);
+                    message.GameSession = walletId;
+                }
+            }
+
+            GameState state;
             if (message.GameSession != null)
             {
-                var gameSessionsList = await _fireworks.GetAllGameSessions(message);
-                foreach (var gameSession in gameSessionsList)
-                {
-                    var gameState = gameSession.ParseGameState<GameState>();
-                    if (gameState?.IsGameOver == true)
-                    {
-                        await _fireworks.CloseGameSession(gameSession.Id);
-                    }
-                }
-
-                // Re-bind launch fingerprint on resume so later handlers can validate.
-                var existing = await _fireworks.GetGameState<GameState>(message.GameSession) ?? new GameState();
-                SessionGuard.ApplyBindFromSession(existing, message);
-                existing.Balance = message.Balance;
-                existing.Currency = message.Currency ?? existing.BoundCurrency ?? existing.Currency;
-                existing.GameMode = message.GameMode ?? existing.BoundGameMode ?? existing.GameMode;
-                await _fireworks.SaveGameState(message.GameSession, existing);
+                state = await _wallet.Load(message.GameSession) ?? new GameState();
+                if (SessionGuard.HasBind(state) && SessionGuard.ValidateAndApply(state, message) is { } error)
+                    return MessageResult.ErrorResult(error, message.ActionId);
             }
-
-            if (message.GameSession == null)
+            else
             {
-                var defaultGameState = new GameState
-                {
-                    Balance = message.Balance,
-                    Currency = message.Currency,
-                    GameMode = message.GameMode,
-                    WalletPhase = Constants.WalletPhase.Idle
-                };
-                SessionGuard.ApplyBindFromSession(defaultGameState, message);
-
-                var gameSession = await _fireworks.CreatePermanentGameSession(defaultGameState, message);
+                state = new GameState { Balance = message.Balance };
+                SessionGuard.ApplyBindFromSession(state, message);
+                var gameSession = await _fireworks.CreatePermanentGameSession(state, message);
+                if (gameSession == null) return MessageResult.ErrorResult("Could not create a session.", message.ActionId);
                 message.UpdateGameSession(gameSession);
+                state = await _wallet.Load(message.GameSession);
             }
 
+            var validation = await _fireworks.ValidateMessage(message);
+            if (!validation.IsValid) return validation.ErrorSentResult;
+
+            SessionGuard.ApplyBindFromSession(state, message);
+            state.Balance = message.Balance;
+            state.WalletContext = new BaseMessage();
+            state.WalletContext.CopyBaseParams(message);
+            state.WalletContext.client_side = null;
+            await _wallet.SaveRequired(message.GameSession, state);
+            if (_multiplayer != null && state.RaceSessionId == null && state.CurrentRoundId != null)
+                await RoundWalletWorker.Arm(_multiplayer, state.WalletContext);
+            message.GameState = new GameState
+            {
+                CurrentRoundId = state.CurrentRoundId,
+                WalletPhase = state.WalletPhase,
+                PendingBets = state.PendingBets,
+                LockedBets = state.LockedBets,
+                LastRoundBets = state.LastRoundBets,
+                CarryForwardBets = state.CarryForwardBets,
+                ComboPick = state.ComboPick,
+                CrazyComboPicks = state.CrazyComboPicks,
+                UndoStack = state.UndoStack,
+                LastSettlement = state.LastSettlement,
+                Balance = state.Balance
+            };
             return await _fireworks.SendSessionToClient(message);
         }
 
         public async Task<MessageResult> OnAuthReject(ErrorMessage error)
         {
-            _logger.LogError($"authentication rejected: {error.ToJson()}");
+            _logger.LogError("Authentication rejected.");
             return await _fireworks.SendErrorToClient(error, ErrorCode.Authentication);
         }
 
         public async Task<MessageResult> OnDisconnected(BaseMessage message)
         {
-            _logger.Log($"disconnected: {message.ToJson()}");
             return MessageResult.SuccessResult("successfully disconnected", message.ActionId);
         }
     }
