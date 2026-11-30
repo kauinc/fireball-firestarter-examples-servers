@@ -7,8 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../../fireball-fireworks-sdk-csharp/Fireball.Fireworks.csproj" Condition="'$(FireworksPackageVersion)' == ''" />
-    <PackageReference Include="Fireball.Fireworks" Version="$(FireworksPackageVersion)" Condition="'$(FireworksPackageVersion)' != ''" />
+    <PackageReference Include="Fireball.Fireworks" Version="1.2.2" />
     <PackageReference Include="Google.Cloud.Functions.Hosting" Version="3.0.1" />
     <PackageReference Include="Google.Cloud.PubSub.V1" Version="3.36.0" />
     <PackageReference Include="Google.Events.Protobuf" Version="1.8.0" />
