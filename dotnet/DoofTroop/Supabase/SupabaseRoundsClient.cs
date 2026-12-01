@@ -18,7 +18,7 @@ namespace DoofTroop.Supabase
         private static readonly string RoundColumns = string.Join(",",
             "id", "channel_id", "status", "placements", "finisher_times_ms",
             "betting_deadline", "podium_transition_started_at", "podium_entered_at",
-            "test_money_only", "round_version", "created_at", "updated_at");
+            "round_version", "created_at", "updated_at");
 
         private readonly HttpClient _http;
         private readonly ILogger<SupabaseRoundsClient> _logger;

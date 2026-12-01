@@ -130,12 +130,6 @@ namespace DoofTroop.Lock
                 return await Reject(message, channelError);
             }
 
-            var testError = RoundAccess.ValidateTestMoney(round, BetMode.IsCoins(message));
-            if (testError != null)
-            {
-                return await Reject(message, testError);
-            }
-
             if (round.IsCancelled())
             {
                 _logger.Log($"Lock on CANCELLED round={roundId}; routing to cancel.");
@@ -181,7 +175,6 @@ namespace DoofTroop.Lock
 
             state.CurrentRoundId = roundId;
             state.RoundStatusSnapshot = round.Status;
-            state.TestMoneyOnly = round.TestMoneyOnly;
             state.WalletPhase = Constants.WalletPhase.Locking;
             state.OperationStartedAt = DateTimeOffset.UtcNow;
             state.LastActionId = message.ActionId;

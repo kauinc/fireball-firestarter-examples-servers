@@ -1,5 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Fireball.Fireworks;
 using Fireball.Fireworks.MultiplayerModule;
@@ -31,6 +33,31 @@ namespace DoofTroop.Wallet
     {
         private sealed record Claim(string Session, string LockId);
         private readonly ConditionalWeakTable<GameState, Claim> _claims = new();
+        private readonly AsyncLocal<Operation> _operation = new();
+
+        public IAsyncDisposable BeginOperation()
+        {
+            var operation = new Operation(this, _operation.Value);
+            _operation.Value = operation;
+            return operation;
+        }
+
+        private sealed class Operation(RoundWalletStore store, Operation previous) : IAsyncDisposable
+        {
+            internal readonly List<GameState> States = new();
+
+            public async ValueTask DisposeAsync()
+            {
+                try
+                {
+                    foreach (var state in States) await store.Release(state);
+                }
+                finally
+                {
+                    store._operation.Value = previous;
+                }
+            }
+        }
 
         public async Task<GameState> Load(string sessionId)
         {
@@ -39,6 +66,7 @@ namespace DoofTroop.Wallet
             var state = await multiplayer.GetGameState<GameState>(sessionId, lockId, DateTime.UtcNow.AddSeconds(30));
             if (state == null) throw new InvalidOperationException("Session unavailable or locked.");
             _claims.Add(state, new Claim(sessionId, lockId));
+            _operation.Value?.States.Add(state);
             return state;
         }
 
@@ -61,11 +89,13 @@ namespace DoofTroop.Wallet
             _claims.Remove(state);
         }
 
-        public Task<bool> SaveReplay(string sessionId, GameState state, string replayId)
+        public async Task<bool> SaveReplay(string sessionId, GameState state, string replayId)
         {
             if (!_claims.TryGetValue(state, out var claim) || claim.Session != sessionId)
-                return Task.FromResult(false);
-            return multiplayer.SaveGameStateForReplay(sessionId, state, replayId, claim.LockId);
+                return false;
+            var saved = await multiplayer.SaveGameStateForReplay(sessionId, state, replayId, claim.LockId);
+            if (saved) _claims.Remove(state);
+            return saved;
         }
     }
 }

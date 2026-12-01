@@ -403,12 +403,6 @@ namespace DoofTroop.Betting
                 message.MessageClientDeviceSequence = sequence;
             }
 
-            var testError = RoundAccess.ValidateTestMoney(round, BetMode.IsCoins(message));
-            if (testError != null)
-            {
-                return (null, await Reject(message, testError));
-            }
-
             // Always block edits while wallet is claimed вЂ” regardless of roundId.
             if (state.WalletPhase is Constants.WalletPhase.Locking
                 or Constants.WalletPhase.Locked
@@ -466,7 +460,6 @@ namespace DoofTroop.Betting
 
             state.CurrentRoundId = roundId;
             state.RoundStatusSnapshot = round.Status;
-            state.TestMoneyOnly = round.TestMoneyOnly;
             return (state, null);
         }
 

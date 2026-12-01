@@ -38,9 +38,11 @@ namespace DoofTroop.Wallet
             var wallet = session.ParseGameState<GameState>();
             if (wallet?.WalletContext == null) return;
             if (!string.IsNullOrEmpty(wallet.RaceSessionId)) return;
+            if (string.IsNullOrWhiteSpace(wallet.CurrentRoundId)
+                || wallet.WalletPhase is Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
+                    or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected) return;
             // Arm the next callback before doing work, so a failed transition is retried.
             await Arm(multiplayer, wallet.WalletContext);
-            if (string.IsNullOrWhiteSpace(wallet.CurrentRoundId)) return;
             if (wallet.WalletPhase is Constants.WalletPhase.Locking
                 or Constants.WalletPhase.Paying or Constants.WalletPhase.Refunding)
             {
@@ -110,8 +112,8 @@ namespace DoofTroop.Wallet
                     logger.LogWarning("Race participant could not be processed ({ErrorType}).", ex.GetType().Name);
                 }
             }
-            if (complete && await multiplayer.CloseGameSession(callback.GameSession))
-                await multiplayer.DeleteCallback(callback.Environment, callback.GameId, "wallet-" + callback.GameSession);
+            if (complete)
+                await multiplayer.CloseGameSession(callback.GameSession);
         }
 
         public static async Task Arm(IMultiplayer multiplayer, BaseMessage context)
@@ -124,7 +126,11 @@ namespace DoofTroop.Wallet
                 GameId = context.GameId,
                 Environment = context.Environment
             };
-            var result = await multiplayer.ScheduleCallback(callback, "wallet-" + context.GameSession, 10d);
+            // Cloud Tasks retains completed task names for deduplication. Each
+            // successor needs a fresh name, including when scheduled by its predecessor.
+            // An outstanding successor stops naturally when it reads a closed session.
+            var callbackId = "wallet-" + context.GameSession + "-" + callback.ActionId;
+            var result = await multiplayer.ScheduleCallback(callback, callbackId, 10d);
             if (result?.IsSuccess() != true)
                 throw new InvalidOperationException("Could not schedule wallet callback.");
         }
