@@ -235,9 +235,8 @@ namespace DoofTroop.Lock
 
             if (_wallet is RoundWalletStore
                 && (string.IsNullOrWhiteSpace(message.OperatorBetId)
-                    || !message.BetId.HasValue || !message.RoundId.HasValue
-                    || (state.FireworksBetId != null && state.FireworksBetId != message.BetId)
-                    || (state.FireworksRoundId != null && state.FireworksRoundId != message.RoundId)))
+                    || (message.BetId.HasValue && state.FireworksBetId != message.BetId)
+                    || (message.RoundId.HasValue && state.FireworksRoundId != message.RoundId)))
                 return MessageResult.ErrorResult("Bet confirmation identifiers do not match.", message.ActionId);
 
             state.WalletPhase = Constants.WalletPhase.Locked;
