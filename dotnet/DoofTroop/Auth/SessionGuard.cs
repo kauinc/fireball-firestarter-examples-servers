@@ -29,7 +29,25 @@ namespace DoofTroop.Auth
         /// Overwrites message GameMode/Currency from binds so stake conversion
         /// cannot be spoofed.
         /// </summary>
-        public static string ValidateAndApply(GameState state, BaseMessage message)
+        public static string ValidateAuthentication(GameState state, BaseMessage message)
+        {
+            var identity = new BaseMessage();
+            identity.CopyBaseParams(message);
+            identity.Currency = state?.BoundCurrency;
+            return ValidateAndApply(state, identity);
+        }
+
+        public static string ValidateAndApply(GameState state, BaseMessage message) =>
+            ValidateContext(state, message, state?.BoundCurrency);
+
+        public static string ValidateRoundAndApply(GameState state, BaseMessage message) =>
+            ValidateContext(state, message, state?.RoundContext?.Currency ?? state?.BoundCurrency);
+
+        public static bool IsCurrentCurrency(GameState state, BaseMessage message) =>
+            string.IsNullOrEmpty(state.BoundCurrency)
+            || string.Equals(state.BoundCurrency, message.Currency, StringComparison.OrdinalIgnoreCase);
+
+        private static string ValidateContext(GameState state, BaseMessage message, string currency)
         {
             if (state == null) return "Missing game state.";
             if (message == null) return "Missing message.";
@@ -59,7 +77,7 @@ namespace DoofTroop.Auth
                 return "Session game mode mismatch.";
             }
 
-            if (Mismatch(state.BoundCurrency, message.Currency))
+            if (Mismatch(currency, message.Currency))
             {
                 return "Session currency mismatch.";
             }
@@ -71,10 +89,10 @@ namespace DoofTroop.Auth
                 state.GameMode = state.BoundGameMode;
             }
 
-            if (!string.IsNullOrEmpty(state.BoundCurrency))
+            if (!string.IsNullOrEmpty(currency))
             {
-                message.Currency = state.BoundCurrency;
-                state.Currency = state.BoundCurrency;
+                message.Currency = currency;
+                state.Currency = currency;
             }
 
             return null;

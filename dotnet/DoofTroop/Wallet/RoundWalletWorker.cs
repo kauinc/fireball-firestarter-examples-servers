@@ -88,7 +88,7 @@ namespace DoofTroop.Wallet
                     if (wallet.WalletPhase == Constants.WalletPhase.Pending && !round.IsCancelled()
                         && (wallet.PendingBets?.Count ?? 0) > 0)
                     {
-                        var context = wallet.WalletContext
+                        var context = wallet.RoundContext ?? wallet.WalletContext
                             ?? throw new InvalidOperationException("Participant operator context unavailable.");
                         var added = await multiplayer.AddPlayerToGameSession(callback.GameSession,
                             new Fireball.Fireworks.SessionModule.Player
@@ -136,7 +136,7 @@ namespace DoofTroop.Wallet
                 return null;
 
             var context = new BaseMessage();
-            context.CopyBaseParams(wallet.WalletContext);
+            context.CopyBaseParams(wallet.RoundContext ?? wallet.WalletContext);
             context.ActionId = Guid.NewGuid().ToString();
             context.MessageTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             context.ReplayId = wallet.LastReplayId;

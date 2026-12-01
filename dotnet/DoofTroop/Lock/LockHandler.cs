@@ -58,7 +58,7 @@ namespace DoofTroop.Lock
             }
 
             var state = await _wallet.Load(message.GameSession) ?? new GameState();
-            var bindError = SessionGuard.ValidateAndApply(state, message);
+            var bindError = SessionGuard.ValidateRoundAndApply(state, message);
             if (bindError != null)
             {
                 return await Reject(message, bindError);
@@ -216,7 +216,7 @@ namespace DoofTroop.Lock
             }
 
             var state = await _wallet.Load(message.GameSession) ?? new GameState();
-            var bindError = SessionGuard.ValidateAndApply(state, message);
+            var bindError = SessionGuard.ValidateRoundAndApply(state, message);
             if (bindError != null)
             {
                 return await Reject(message, bindError);
@@ -256,7 +256,8 @@ namespace DoofTroop.Lock
             {
                 state.LastReplayId = message.ReplayId;
             }
-            state.Balance = message.Balance;
+            if (SessionGuard.IsCurrentCurrency(state, message))
+                state.Balance = message.Balance;
             state.Currency = state.BoundCurrency ?? message.Currency ?? state.Currency;
             state.PendingBets = new List<PlayerBet>();
             state.UndoStack = new List<UndoSnapshot>();
@@ -274,7 +275,7 @@ namespace DoofTroop.Lock
             }
 
             var state = await _wallet.Load(message.GameSession);
-            if (SessionGuard.ValidateAndApply(state, message) is { } bindError)
+            if (SessionGuard.ValidateRoundAndApply(state, message) is { } bindError)
             {
                 return MessageResult.ErrorResult(bindError, message.ActionId);
             }
@@ -296,7 +297,8 @@ namespace DoofTroop.Lock
             state.UndoStack = new List<UndoSnapshot>();
             if (message.Balance.HasValue)
             {
-                state.Balance = message.Balance.Value;
+                if (SessionGuard.IsCurrentCurrency(state, message))
+                    state.Balance = message.Balance.Value;
             }
 
             await _wallet.SaveRequired(message.GameSession, state);

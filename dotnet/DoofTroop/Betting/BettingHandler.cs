@@ -370,6 +370,10 @@ namespace DoofTroop.Betting
             }
 
             var state = await _wallet.Load(message.GameSession) ?? new GameState();
+            if (state.RoundContext != null && !SessionGuard.IsCurrentCurrency(state, state.RoundContext)
+                && state.WalletPhase is not (Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
+                    or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected))
+                return (null, await Reject(message, "Previous currency round is awaiting settlement."));
             var bindError = SessionGuard.ValidateAndApply(state, message);
             if (bindError != null)
             {
@@ -442,6 +446,12 @@ namespace DoofTroop.Betting
                 state.SettleActionId = null;
                 state.LastWinId = null;
                 state.RaceSessionId = null;
+                if (state.RoundContext != null && !SessionGuard.IsCurrentCurrency(state, state.RoundContext))
+                {
+                    state.LastRoundBets.Clear();
+                    state.CarryForwardBets.Clear();
+                }
+                state.RoundContext = null;
                 state.AppliedBetActions.Clear();
             }
 
@@ -462,6 +472,8 @@ namespace DoofTroop.Betting
 
         private async Task SaveBoard(BaseMessage message, GameState state)
         {
+            if (state.WalletPhase == Constants.WalletPhase.Pending && state.RoundContext == null)
+                state.RoundContext = state.WalletContext;
             if (_raceSessions != null && state.WalletPhase == Constants.WalletPhase.Pending && state.RaceSessionId == null)
                 await _raceSessions.Register(message, state);
             await _wallet.SaveRequired(message.GameSession, state);

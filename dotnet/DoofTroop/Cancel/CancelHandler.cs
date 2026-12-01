@@ -74,7 +74,7 @@ namespace DoofTroop.Cancel
             }
 
             var state = await _wallet.Load(message.GameSession) ?? new GameState();
-            var bindError = SessionGuard.ValidateAndApply(state, message);
+            var bindError = SessionGuard.ValidateRoundAndApply(state, message);
             if (bindError != null)
             {
                 return await Reject(message, bindError);
