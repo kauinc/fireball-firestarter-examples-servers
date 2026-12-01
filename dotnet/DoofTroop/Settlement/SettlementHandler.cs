@@ -59,7 +59,7 @@ namespace DoofTroop.Settlement
             }
 
             var state = await _wallet.Load(message.GameSession) ?? new GameState();
-            var bindError = SessionGuard.ValidateAndApply(state, message);
+            var bindError = SessionGuard.ValidateRoundAndApply(state, message);
             if (bindError != null)
             {
                 return await Reject(message, bindError);
@@ -243,7 +243,7 @@ namespace DoofTroop.Settlement
             }
 
             var state = await _wallet.Load(message.GameSession) ?? new GameState();
-            var bindError = SessionGuard.ValidateAndApply(state, message);
+            var bindError = SessionGuard.ValidateRoundAndApply(state, message);
             if (bindError != null)
             {
                 _logger.LogError(bindError);
@@ -268,7 +268,8 @@ namespace DoofTroop.Settlement
                 return MessageResult.ErrorResult("Payment confirmation amount does not match.", message.ActionId);
             }
 
-            state.Balance = message.Balance;
+            if (SessionGuard.IsCurrentCurrency(state, message))
+                state.Balance = message.Balance;
             if (state.WalletPhase == Constants.WalletPhase.Paying && state.LastSettlement != null)
                 return await FinishSettlement(message, state);
 

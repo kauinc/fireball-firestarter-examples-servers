@@ -89,7 +89,7 @@ namespace DoofTroop.Auth
                 else
                 {
                     var existing = selected.ParseGameState<GameState>();
-                    if (SessionGuard.HasBind(existing) && SessionGuard.ValidateAndApply(existing, message) is { } mismatch)
+                    if (SessionGuard.HasBind(existing) && SessionGuard.ValidateAuthentication(existing, message) is { } mismatch)
                         return await Reject(message, mismatch);
                 }
             }
@@ -99,7 +99,7 @@ namespace DoofTroop.Auth
             {
                 state = await _wallet.Load(message.GameSession) ?? new GameState();
                 claim(state);
-                if (SessionGuard.HasBind(state) && SessionGuard.ValidateAndApply(state, message) is { } error)
+                if (SessionGuard.HasBind(state) && SessionGuard.ValidateAuthentication(state, message) is { } error)
                     return await Reject(message, error);
             }
             else
@@ -116,6 +116,16 @@ namespace DoofTroop.Auth
             var validation = await _fireworks.ValidateMessage(message);
             if (!validation.IsValid) return validation.ErrorSentResult;
 
+            if (state.RoundContext == null && state.CurrentRoundId != null
+                && state.WalletContext != null)
+                state.RoundContext = state.WalletContext;
+            var currencyChanged = !SessionGuard.IsCurrentCurrency(state, message);
+            if (currencyChanged && state.WalletPhase is Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
+                or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected)
+            {
+                state.LastRoundBets.Clear();
+                state.CarryForwardBets.Clear();
+            }
             SessionGuard.ApplyBindFromSession(state, message);
             state.Balance = message.Balance;
             state.WalletContext = new BaseMessage();
@@ -124,18 +134,20 @@ namespace DoofTroop.Auth
             await _wallet.SaveRequired(message.GameSession, state);
             if (_multiplayer != null && state.RaceSessionId == null && state.CurrentRoundId != null)
                 await RoundWalletWorker.Arm(_multiplayer, state.WalletContext);
+            var sameRoundCurrency = state.RoundContext == null || string.Equals(
+                state.RoundContext.Currency, message.Currency, System.StringComparison.OrdinalIgnoreCase);
             message.GameState = new GameState
             {
                 CurrentRoundId = state.CurrentRoundId,
                 WalletPhase = state.WalletPhase,
-                PendingBets = state.PendingBets,
-                LockedBets = state.LockedBets,
-                LastRoundBets = state.LastRoundBets,
-                CarryForwardBets = state.CarryForwardBets,
-                ComboPick = state.ComboPick,
-                CrazyComboPicks = state.CrazyComboPicks,
-                UndoStack = state.UndoStack,
-                LastSettlement = state.LastSettlement,
+                PendingBets = sameRoundCurrency ? state.PendingBets : new(),
+                LockedBets = sameRoundCurrency ? state.LockedBets : new(),
+                LastRoundBets = sameRoundCurrency ? state.LastRoundBets : new(),
+                CarryForwardBets = sameRoundCurrency ? state.CarryForwardBets : new(),
+                ComboPick = sameRoundCurrency ? state.ComboPick : null,
+                CrazyComboPicks = sameRoundCurrency ? state.CrazyComboPicks : new(),
+                UndoStack = sameRoundCurrency ? state.UndoStack : new(),
+                LastSettlement = sameRoundCurrency ? state.LastSettlement : null,
                 Balance = state.Balance
             };
             return await _fireworks.SendSessionToClient(message);

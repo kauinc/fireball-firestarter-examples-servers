@@ -7,6 +7,7 @@ namespace DoofTroop
     public class GameState
     {
         public Fireball.Fireworks.Models.BaseMessage WalletContext { get; set; }
+        public Fireball.Fireworks.Models.BaseMessage RoundContext { get; set; }
 
         public bool IsGameOver;
 
