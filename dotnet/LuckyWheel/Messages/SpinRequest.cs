@@ -7,6 +7,7 @@ namespace LuckyWheel
         public const string NAME = "spin-request";
         
         public long BetAmount;
+        public Symbol? TestSymbol;
 
         public SpinRequest()
         {
