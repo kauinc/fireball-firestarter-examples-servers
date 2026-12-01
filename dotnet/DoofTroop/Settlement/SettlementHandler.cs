@@ -243,10 +243,10 @@ namespace DoofTroop.Settlement
                 return MessageResult.ErrorResult(bindError, message.ActionId);
             }
 
-            if (state.LastWinId == null || state.LastWinId != message.WinId
+            if (state.LastWinId == null || (message.WinId.HasValue && state.LastWinId != message.WinId)
                 || string.IsNullOrEmpty(state.OperatorBetId) || state.OperatorBetId != message.OperatorBetId
-                || state.FireworksBetId == null || state.FireworksBetId != message.BetId
-                || state.FireworksRoundId == null || state.FireworksRoundId != message.RoundId
+                || state.FireworksBetId == null || (message.BetId.HasValue && state.FireworksBetId != message.BetId)
+                || state.FireworksRoundId == null || (message.RoundId.HasValue && state.FireworksRoundId != message.RoundId)
                 || state.SettleActionId != message.ActionId)
             {
                 return MessageResult.ErrorResult("Payment confirmation does not match the pending operation.", message.ActionId);

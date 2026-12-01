@@ -27,6 +27,7 @@ namespace DoofTroop
         private readonly ILockHandler _lockHandler;
         private readonly ISettlementHandler _settlement;
         private readonly RaceSessions _raceSessions;
+        private readonly IFireworks _fireworks;
 
         public Game(
             ILogger<Game> logger,
@@ -34,7 +35,7 @@ namespace DoofTroop
             IBettingHandler betting,
             ILockHandler lockHandler,
             ISettlementHandler settlement,
-            RaceSessions raceSessions)
+            RaceSessions raceSessions, IFireworks fireworks)
         {
             _logger = new FireballLogger(nameof(Game), logger);
             _auth = auth;
@@ -42,6 +43,7 @@ namespace DoofTroop
             _lockHandler = lockHandler;
             _settlement = settlement;
             _raceSessions = raceSessions;
+            _fireworks = fireworks;
         }
 
         public async Task<MessageResult> SwitchMessage(ParseResult result)
@@ -98,7 +100,11 @@ namespace DoofTroop
                 case Constants.Messages.LockBets:
                 case Constants.Messages.SettleRound:
                 case Constants.Messages.CancelRound:
-                    return MessageResult.ErrorResult("Wallet transitions are server-only.");
+                    var legacyRequest = result.ToMessage<BaseMessage>();
+                    var error = new ErrorMessage(FireballConstants.MessagesNames.ERROR,
+                        ErrorCode.InGame, "This game client is out of date. Please reopen the latest game version.", legacyRequest);
+                    error.GameSession = null;
+                    return await _fireworks.SendErrorToClient(error, ErrorCode.InGame);
                 case FireballConstants.MessagesNames.BET_PLACED:
                     return await _lockHandler.OnBetPlaced(result.ToMessage<IntegrationBetPlaced>());
                 case FireballConstants.MessagesNames.BET_PLACE_REJECTED:
@@ -124,6 +130,7 @@ namespace DoofTroop
                 or Constants.Messages.RepeatLast or Constants.Messages.UndoBets
                 or Constants.Messages.SetComboPick or Constants.Messages.SetCrazyComboPicks
                 or Constants.Messages.CarryForward
+                or Constants.Messages.LockBets or Constants.Messages.SettleRound or Constants.Messages.CancelRound
             || IsPaymentCallback(name);
 
         internal static bool IsPaymentCallback(string name) => name is FireballConstants.MessagesNames.BET_PLACED
