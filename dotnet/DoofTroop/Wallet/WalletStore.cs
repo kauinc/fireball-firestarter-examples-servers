@@ -42,11 +42,23 @@ namespace DoofTroop.Wallet
             return state;
         }
 
-        public Task<bool> Save(string sessionId, GameState state)
+        public async Task<bool> Save(string sessionId, GameState state)
         {
             if (!_claims.TryGetValue(state, out var claim) || claim.Session != sessionId)
-                return Task.FromResult(false);
-            return multiplayer.SaveGameState(sessionId, state, claim.LockId);
+                return false;
+            var saved = await multiplayer.SaveGameState(sessionId, state, claim.LockId);
+            if (saved) _claims.Remove(state);
+            return saved;
+        }
+
+        public async Task Release(GameState state)
+        {
+            if (state == null || !_claims.TryGetValue(state, out var claim)) return;
+            // Refresh this claim with an expired deadline. The Sessions lock condition
+            // prevents taking an active lock belonging to another operation.
+            // This changes lock metadata only and never writes wallet state.
+            await multiplayer.GetGameState<GameState>(claim.Session, claim.LockId, DateTime.UtcNow);
+            _claims.Remove(state);
         }
 
         public Task<bool> SaveReplay(string sessionId, GameState state, string replayId)
