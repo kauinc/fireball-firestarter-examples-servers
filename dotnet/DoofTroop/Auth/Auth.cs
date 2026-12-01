@@ -38,11 +38,39 @@ namespace DoofTroop.Auth
 
         public async Task<MessageResult> OnAuthSuccess(SessionMessage<GameState> message)
         {
+            GameState claimedState = null;
+            try
+            {
+                return await CompleteAuth(message, state => claimedState = state);
+            }
+            catch (System.Exception)
+            {
+                await Reject(message, "Authentication could not complete. Please retry your launch.");
+                throw;
+            }
+            finally
+            {
+                if (_wallet is RoundWalletStore lockedWallet)
+                    await lockedWallet.Release(claimedState);
+            }
+        }
+
+        private Task<MessageResult> Reject(BaseMessage message, string reason)
+        {
+            var rejection = new ErrorMessage(
+                FireballConstants.MessagesNames.AUTHENTICATE_REJECT,
+                ErrorCode.Authentication, reason, message);
+            rejection.Name = FireballConstants.MessagesNames.AUTHENTICATE_REJECT;
+            return _fireworks.SendErrorToClient(rejection, ErrorCode.Authentication);
+        }
+
+        private async Task<MessageResult> CompleteAuth(SessionMessage<GameState> message, System.Action<GameState> claim)
+        {
             if (string.IsNullOrWhiteSpace(message.GameId) || string.IsNullOrWhiteSpace(message.Environment)
                 || string.IsNullOrWhiteSpace(message.GameMode) || string.IsNullOrWhiteSpace(message.Currency)
                 || string.IsNullOrWhiteSpace(message.OperatorId) || string.IsNullOrWhiteSpace(message.OperatorPlayerId)
                 || string.IsNullOrWhiteSpace(message.OperatorPlayerSession))
-                return MessageResult.ErrorResult("Incomplete verified session.", message.ActionId);
+                return await Reject(message, "Incomplete verified session.");
 
             if (message.GameSession != null && _wallet is RoundWalletStore)
             {
@@ -52,8 +80,14 @@ namespace DoofTroop.Auth
                 {
                     var race = selected.ParseGameState<RaceSessionState>();
                     if (message.PlayerId == null || race?.Wallets.TryGetValue(message.PlayerId, out var walletId) != true)
-                        return MessageResult.ErrorResult("Personal wallet not found.", message.ActionId);
+                        return await Reject(message, "Personal wallet not found.");
                     message.GameSession = walletId;
+                }
+                else
+                {
+                    var existing = selected.ParseGameState<GameState>();
+                    if (SessionGuard.HasBind(existing) && SessionGuard.ValidateAndApply(existing, message) is { } mismatch)
+                        return await Reject(message, mismatch);
                 }
             }
 
@@ -61,17 +95,19 @@ namespace DoofTroop.Auth
             if (message.GameSession != null)
             {
                 state = await _wallet.Load(message.GameSession) ?? new GameState();
+                claim(state);
                 if (SessionGuard.HasBind(state) && SessionGuard.ValidateAndApply(state, message) is { } error)
-                    return MessageResult.ErrorResult(error, message.ActionId);
+                    return await Reject(message, error);
             }
             else
             {
                 state = new GameState { Balance = message.Balance };
                 SessionGuard.ApplyBindFromSession(state, message);
                 var gameSession = await _fireworks.CreatePermanentGameSession(state, message);
-                if (gameSession == null) return MessageResult.ErrorResult("Could not create a session.", message.ActionId);
+                if (gameSession == null) return await Reject(message, "Could not create a session.");
                 message.UpdateGameSession(gameSession);
                 state = await _wallet.Load(message.GameSession);
+                claim(state);
             }
 
             var validation = await _fireworks.ValidateMessage(message);
