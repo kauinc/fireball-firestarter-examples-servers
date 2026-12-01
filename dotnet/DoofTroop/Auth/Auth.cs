@@ -61,6 +61,9 @@ namespace DoofTroop.Auth
                 FireballConstants.MessagesNames.AUTHENTICATE_REJECT,
                 ErrorCode.Authentication, reason, message);
             rejection.Name = FireballConstants.MessagesNames.AUTHENTICATE_REJECT;
+            // Authentication has not joined the session group yet. The SDK uses
+            // ConnectionId as its receiver when GameSession is absent.
+            rejection.GameSession = null;
             return _fireworks.SendErrorToClient(rejection, ErrorCode.Authentication);
         }
 
@@ -141,6 +144,7 @@ namespace DoofTroop.Auth
         public async Task<MessageResult> OnAuthReject(ErrorMessage error)
         {
             _logger.LogError("Authentication rejected.");
+            error.GameSession = null;
             return await _fireworks.SendErrorToClient(error, ErrorCode.Authentication);
         }
 
