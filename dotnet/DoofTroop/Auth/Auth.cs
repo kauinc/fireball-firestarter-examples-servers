@@ -132,8 +132,15 @@ namespace DoofTroop.Auth
             state.WalletContext.CopyBaseParams(message);
             state.WalletContext.client_side = null;
             await _wallet.SaveRequired(message.GameSession, state);
-            if (_multiplayer != null && state.RaceSessionId == null && state.CurrentRoundId != null)
-                await RoundWalletWorker.Arm(_multiplayer, state.WalletContext);
+            if (_multiplayer != null && state.CurrentRoundId != null
+                && state.WalletPhase is not (Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
+                    or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected))
+            {
+                var callback = new BaseMessage();
+                callback.CopyBaseParams(state.WalletContext);
+                callback.GameSession = state.RaceSessionId ?? message.GameSession;
+                await RoundWalletWorker.Arm(_multiplayer, callback);
+            }
             var sameRoundCurrency = state.RoundContext == null || string.Equals(
                 state.RoundContext.Currency, message.Currency, System.StringComparison.OrdinalIgnoreCase);
             message.GameState = new GameState

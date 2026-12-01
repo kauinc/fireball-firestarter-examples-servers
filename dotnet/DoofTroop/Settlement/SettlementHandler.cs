@@ -114,12 +114,6 @@ namespace DoofTroop.Settlement
                 return await Reject(message, channelError);
             }
 
-            var testError = RoundAccess.ValidateTestMoney(round, BetMode.IsCoins(message));
-            if (testError != null)
-            {
-                return await Reject(message, testError);
-            }
-
             if (round.IsCancelled())
             {
                 _logger.Log($"Settle on CANCELLED round={message.RoundId}; routing to cancel.");
@@ -174,7 +168,6 @@ namespace DoofTroop.Settlement
             state.PendingWinCents = winRgs;
             state.LastWinId = Guid.NewGuid();
             state.RoundStatusSnapshot = round.Status;
-            state.TestMoneyOnly = round.TestMoneyOnly;
             state.WalletPhase = Constants.WalletPhase.Paying;
             state.OperationStartedAt = DateTimeOffset.UtcNow;
             if (!await _wallet.Save(message.GameSession, state))

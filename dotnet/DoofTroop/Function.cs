@@ -57,13 +57,15 @@ namespace DoofTroop
         private readonly IFireworks _fireworks;
         private readonly IGame _game;
         private readonly RoundWalletWorker _worker;
+        private readonly RoundWalletStore _wallet;
 
-        public Function(ILogger<Function> logger, IFireworks fireworks, IGame game, RoundWalletWorker worker)
+        public Function(ILogger<Function> logger, IFireworks fireworks, IGame game, RoundWalletWorker worker, RoundWalletStore wallet)
         {
             _logger = logger;
             _fireworks = fireworks;
             _game = game;
             _worker = worker;
+            _wallet = wallet;
         }
 
         public async Task HandleAsync(
@@ -73,6 +75,7 @@ namespace DoofTroop
         {
             if (cloudEvent.Type != "google.cloud.pubsub.topic.v1.messagePublished") return;
             var source = cloudEvent.Source?.OriginalString;
+            await using var walletOperation = _wallet.BeginOperation();
 
             try
             {

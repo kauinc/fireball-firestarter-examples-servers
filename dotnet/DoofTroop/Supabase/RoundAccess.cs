@@ -3,7 +3,7 @@ using System;
 namespace DoofTroop.Supabase
 {
     /// <summary>
-    /// Shared round policy: channel allow-list and test-money gating.
+    /// Shared round policy: channel allow-list.
     /// </summary>
     public static class RoundAccess
     {
@@ -23,17 +23,5 @@ namespace DoofTroop.Supabase
             return null;
         }
 
-        /// <summary>
-        /// test_money_only rounds must not accept real-money (non-coins) sessions.
-        /// </summary>
-        public static string ValidateTestMoney(RoundRow round, bool sessionIsCoins)
-        {
-            if (round?.TestMoneyOnly == true && !sessionIsCoins)
-            {
-                return "This round is test-money only.";
-            }
-
-            return null;
-        }
     }
 }
