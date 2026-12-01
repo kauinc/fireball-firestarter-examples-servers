@@ -147,8 +147,8 @@ namespace DoofTroop.Settlement
 
             var winRgs = BetMode.ToRgsAmount(message, settlement.TotalWin);
             if (winRgs > 0 && !BetMode.IsCoins(message)
-                && (message.GetServerVariables<ServerVars>()?.exposure_max is not > 0
-                    || BetMode.ExposureCurrencyRate(message) <= 0))
+                && message.GetServerVariables<ServerVars>()?.exposure_max is > 0
+                && BetMode.ExposureCurrencyRate(message) <= 0)
             {
                 return await Reject(message, "Required payout limits are unavailable.");
             }
