@@ -369,7 +369,15 @@ namespace DoofTroop.Betting
                 return (null, await Reject(message, "Betting is closed for this round."));
             }
 
-            var state = await _wallet.Load(message.GameSession) ?? new GameState();
+            GameState state;
+            try
+            {
+                state = await _wallet.Load(message.GameSession) ?? new GameState();
+            }
+            catch (WalletBusyException error)
+            {
+                return (null, await Reject(message, error.Message));
+            }
             if (state.RoundContext != null && !SessionGuard.IsCurrentCurrency(state, state.RoundContext)
                 && state.WalletPhase is not (Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
                     or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected))

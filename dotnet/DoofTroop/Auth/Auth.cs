@@ -43,6 +43,10 @@ namespace DoofTroop.Auth
             {
                 return await CompleteAuth(message, state => claimedState = state);
             }
+            catch (WalletBusyException error)
+            {
+                return await Reject(message, error.Message);
+            }
             catch (System.Exception)
             {
                 await Reject(message, "Authentication could not complete. Please retry your launch.");

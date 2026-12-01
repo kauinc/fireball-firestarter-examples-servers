@@ -29,7 +29,10 @@ namespace DoofTroop.Wallet
         public Task<bool> Save(string sessionId, GameState state) => fireworks.SaveGameState(sessionId, state);
     }
 
-    public sealed class RoundWalletStore(IMultiplayer multiplayer) : IWalletStore
+    public sealed class WalletBusyException() : InvalidOperationException(
+        "Wallet is busy processing another operation. Please try again.");
+
+    public sealed class RoundWalletStore(IMultiplayer multiplayer, IFireworks fireworks = null) : IWalletStore
     {
         private sealed record Claim(string Session, string LockId);
         private readonly ConditionalWeakTable<GameState, Claim> _claims = new();
@@ -64,7 +67,13 @@ namespace DoofTroop.Wallet
             if (string.IsNullOrWhiteSpace(sessionId)) return null;
             var lockId = Guid.NewGuid().ToString();
             var state = await multiplayer.GetGameState<GameState>(sessionId, lockId, DateTime.UtcNow.AddSeconds(30));
-            if (state == null) throw new InvalidOperationException("Session unavailable or locked.");
+            if (state == null)
+            {
+                var session = fireworks == null ? null : await fireworks.GetGameSession(sessionId);
+                if (session?.LockTimeout > DateTime.UtcNow && session.ParseGameState<GameState>() != null)
+                    throw new WalletBusyException();
+                throw new InvalidOperationException("Session unavailable or locked.");
+            }
             _claims.Add(state, new Claim(sessionId, lockId));
             _operation.Value?.States.Add(state);
             return state;
