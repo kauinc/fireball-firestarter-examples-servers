@@ -111,6 +111,8 @@ namespace DoofTroop.Betting
                 return await Reject(message, $"Max bet per target is {maxPerTarget}.");
             }
 
+            if (BetIntegrity.ValidateRoundStake(state) is { } capError)
+                return await Reject(message, capError);
             MarkPending(state, message.RoundId);
             await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
@@ -192,6 +194,8 @@ namespace DoofTroop.Betting
                 }
             }
 
+            if (BetIntegrity.ValidateRoundStake(state) is { } capError)
+                return await Reject(message, capError);
             MarkPending(state, message.RoundId);
             await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
@@ -222,6 +226,8 @@ namespace DoofTroop.Betting
                 return await Reject(message, boardError);
             }
 
+            if (BetIntegrity.ValidateRoundStake(state) is { } capError)
+                return await Reject(message, capError);
             MarkPending(state, message.RoundId);
             await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
@@ -251,6 +257,8 @@ namespace DoofTroop.Betting
                         : new CrazyComboSlot { Color = kv.Value.Color, Pattern = kv.Value.Pattern })
                 : EmptyCrazyPicks();
 
+            if (BetIntegrity.ValidateRoundStake(state) is { } capError)
+                return await Reject(message, capError);
             MarkPending(state, message.RoundId);
             await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));
@@ -335,6 +343,8 @@ namespace DoofTroop.Betting
                 return await Reject(message, boardError);
             }
 
+            if (BetIntegrity.ValidateRoundStake(state) is { } capError)
+                return await Reject(message, capError);
             MarkPending(state, message.RoundId);
             await SaveBoard(message, state);
             return await _fireworks.SendMessageToClient(new BetsUpdatedResponse(message, state));

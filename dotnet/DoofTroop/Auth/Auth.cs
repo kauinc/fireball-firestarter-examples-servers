@@ -132,6 +132,14 @@ namespace DoofTroop.Auth
             }
             SessionGuard.ApplyBindFromSession(state, message);
             state.Balance = message.Balance;
+            state.MaxRoundStake = null;
+            if (message.Extra?.TryGetValue("qtechMaxBetAmount", out var maximumText) == true)
+            {
+                if (!decimal.TryParse(maximumText, System.Globalization.NumberStyles.AllowDecimalPoint,
+                    System.Globalization.CultureInfo.InvariantCulture, out var maximum) || maximum < 0)
+                    return await Reject(message, "Invalid verified maximum bet.");
+                state.MaxRoundStake = maximum;
+            }
             state.WalletContext = new BaseMessage();
             state.WalletContext.CopyBaseParams(message);
             state.WalletContext.client_side = null;
@@ -159,7 +167,8 @@ namespace DoofTroop.Auth
                 CrazyComboPicks = sameRoundCurrency ? state.CrazyComboPicks : new(),
                 UndoStack = sameRoundCurrency ? state.UndoStack : new(),
                 LastSettlement = sameRoundCurrency ? state.LastSettlement : null,
-                Balance = state.Balance
+                Balance = state.Balance,
+                MaxRoundStake = state.MaxRoundStake
             };
             return await _fireworks.SendSessionToClient(message);
         }

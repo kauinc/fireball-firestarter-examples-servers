@@ -171,14 +171,25 @@ namespace DoofTroop.Cancel
 
             _logger.Log($"Submitting refund for round {message.RoundId}.");
 
-            // Fireworks game CFs do not expose a dedicated Refund helper in common samples.
-            // Returning the locked stake via PayWin restores the player balance through the
-            // standard winning integration path. Prefer a native bet-refund API when available.
+            // Keep Fireball's winning-paid callback for the game state machine, but ask
+            // the QTech adapter to roll back the original withdrawal rather than record a win.
+            var paymentContext = RaceSessions.PaymentContext(message, state);
+            var verifiedContext = state.RoundContext ?? state.WalletContext;
+            if (verifiedContext?.Extra?.TryGetValue("qtechProvider", out var provider) == true && provider == "true")
+            {
+                var rollbackContext = new BaseMessage();
+                rollbackContext.CopyBaseParams(paymentContext);
+                rollbackContext.Extra = new Dictionary<string, string>(verifiedContext.Extra)
+                {
+                    ["qtechRollback"] = "true"
+                };
+                paymentContext = rollbackContext;
+            }
             var win = await _fireworks.PayWin(
                 FireballConstants.WinningType.SPIN,
                 state.OperatorBetId,
                 refundCents,
-                RaceSessions.PaymentContext(message, state),
+                paymentContext,
                 betId: state.FireworksBetId,
                 roundId: state.FireworksRoundId,
                 roundClosed: true,

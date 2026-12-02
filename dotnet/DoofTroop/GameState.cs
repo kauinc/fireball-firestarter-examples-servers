@@ -44,6 +44,7 @@ namespace DoofTroop
         public string Currency;
         public string GameMode;
         public long Balance;
+        public decimal? MaxRoundStake;
 
         /// <summary>Server hash of locked bets at lock time (client BetsHash ignored).</summary>
         public string LockedBetsHash;
