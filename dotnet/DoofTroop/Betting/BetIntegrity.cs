@@ -102,6 +102,8 @@ namespace DoofTroop.Betting
                 return "Invalid crazy combo picks.";
             }
 
+            if (ValidateRoundStake(state) is { } capError) return capError;
+
             foreach (var bet in state.PendingBets ?? Enumerable.Empty<PlayerBet>())
             {
                 if (!IsValidTarget(bet?.Target))
@@ -134,6 +136,13 @@ namespace DoofTroop.Betting
                 }
             }
 
+            return null;
+        }
+
+        public static string ValidateRoundStake(GameState state)
+        {
+            if (state.MaxRoundStake is { } maximum && BetMath.BetsStakeTotal(state.PendingBets) > maximum)
+                return $"Maximum total stake per round is {maximum}.";
             return null;
         }
 
