@@ -36,8 +36,20 @@ namespace FruitsSample
         {
             _logger.Log($"spin: request = {message.ToJson()}");
             
-            // generate random result
-            var symbols = await GetRandomResult(SlotsConst.ReelsCount);
+            var testWin = message.TestSymbols != null && !message.Environment.ToLower().Equals(FireballConstants.Environment.PRODUCTION);
+
+            Symbol[] symbols;
+            if (testWin)
+            {
+                // set test result
+                symbols = message.TestSymbols;
+            }
+            else
+            {
+                // generate random result
+                symbols = await GetRandomResult(SlotsConst.ReelsCount);
+            }
+            
             _logger.Log($"spin: symbols = [{string.Join(",", symbols)}]");
             
             // updating game state
