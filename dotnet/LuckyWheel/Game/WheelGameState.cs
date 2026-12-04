@@ -8,6 +8,7 @@
         public long JackpotContribution;
         public string Currency;
         public Symbol Symbol;
+        public Symbol? TestSymbol;
         public bool IsSpinning;
         public bool IsGameOver;
     }

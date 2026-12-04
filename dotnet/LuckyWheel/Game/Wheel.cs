@@ -47,6 +47,7 @@ namespace LuckyWheel
 
             gameState.IsSpinning = true;
             gameState.BetAmount = message.BetAmount;
+            gameState.TestSymbol = message.TestSymbol;
 
             // calculate planned contribution to jackpot
             gameState.JackpotContribution = CalculateContribution(message.BetAmount);
@@ -73,12 +74,16 @@ namespace LuckyWheel
         {
             _logger.Log($"spin: betPlaced = {message.ToJson()}");
             var gameState = await _fireworks.GetGameState<WheelGameState>(message.GameSession);
+
+            var testWin = gameState.TestSymbol != null && !message.Environment.ToLower().Equals(FireballConstants.Environment.PRODUCTION);
+            var forceWin = testWin && gameState.TestSymbol.Value == Symbol.Jackpot;
             
             // contribute to the jackpot and try to win it
             var jackpotResult = await _jackpots.ContributeAndGetOutcome(
                 GameConst.JackpotTemplateId, 
                 gameState.JackpotContribution, 
-                message);
+                message,
+                forceWin);
             
             _logger.Log($"spin: jackpot value = {jackpotResult.NewJackpotAmount} {message.Currency}");
 
@@ -92,8 +97,16 @@ namespace LuckyWheel
             }
             else
             {
-                // generate random result and calculate winning
-                winSymbol = await GetRandomResult();
+                if (testWin)
+                {
+                    winSymbol = gameState.TestSymbol.Value;
+                }
+                else
+                {
+                    // generate random result and calculate winning
+                    winSymbol = await GetRandomResult();
+                }
+                
                 winAmount = CalculateWinAmount(winSymbol, message.Amount);
             }
 
@@ -105,6 +118,7 @@ namespace LuckyWheel
             gameState.Symbol = winSymbol;
             gameState.WinAmount = winAmount;
             gameState.Balance = message.Balance + winAmount;
+            gameState.TestSymbol = null;
             
             await _fireworks.SaveGameState(message.GameSession, gameState);
 
