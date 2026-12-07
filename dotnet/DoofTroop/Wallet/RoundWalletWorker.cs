@@ -20,7 +20,7 @@ namespace DoofTroop.Wallet
         ILockHandler locker,
         ISettlementHandler settlement,
         ICancelHandler cancel,
-        ILogger<RoundWalletWorker> logger, IMultiplayer multiplayer = null)
+        ILogger<RoundWalletWorker> logger, IMultiplayer multiplayer = null, RoundRecovery recovery = null)
     {
         public const string CallbackName = "round-wallet-tick";
 
@@ -37,17 +37,16 @@ namespace DoofTroop.Wallet
             }
             var wallet = session.ParseGameState<GameState>();
             if (wallet?.WalletContext == null) return;
-            if (!string.IsNullOrEmpty(wallet.RaceSessionId)) return;
             if (string.IsNullOrWhiteSpace(wallet.CurrentRoundId)
                 || wallet.WalletPhase is Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
                     or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected) return;
             // Arm the next callback before doing work, so a failed transition is retried.
-            await Arm(multiplayer, wallet.WalletContext);
+            await Arm(multiplayer, callback);
             if (wallet.WalletPhase is Constants.WalletPhase.Locking
                 or Constants.WalletPhase.Paying or Constants.WalletPhase.Refunding)
             {
                 if (wallet.OperationStartedAt < DateTimeOffset.UtcNow.AddMinutes(-5))
-                    logger.LogWarning("Wallet requires reconciliation for round {RoundId}.", wallet.CurrentRoundId);
+                    await Recover(wallet);
                 return;
             }
             await Advance(await rounds.GetRoundByIdAsync(wallet.CurrentRoundId), wallet);
@@ -58,7 +57,7 @@ namespace DoofTroop.Wallet
             if (race == null) throw new InvalidOperationException("Race state unavailable.");
             await Arm(multiplayer, callback);
             var round = await rounds.GetRoundByIdAsync(race.RoundId);
-            if (round == null || RoundAccess.ValidateChannel(round) != null || !round.IsBettingClosedOrLater()) return;
+            if (round != null && (RoundAccess.ValidateChannel(round) != null || !round.IsBettingClosedOrLater())) return;
             if (!race.Frozen)
             {
                 var lockId = Guid.NewGuid().ToString();
@@ -68,7 +67,7 @@ namespace DoofTroop.Wallet
                 if (!await multiplayer.SaveGameState(callback.GameSession, race, lockId)) return;
             }
 
-            var complete = round.IsCancelled() || round.IsReadyToSettle();
+            var complete = true;
             foreach (var entry in race.Wallets)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -87,7 +86,7 @@ namespace DoofTroop.Wallet
                     if (wallet.WalletPhase is Constants.WalletPhase.Idle or Constants.WalletPhase.Settled
                         or Constants.WalletPhase.Refunded or Constants.WalletPhase.Rejected) continue;
                     complete = false;
-                    if (wallet.WalletPhase == Constants.WalletPhase.Pending && !round.IsCancelled()
+                    if (wallet.WalletPhase == Constants.WalletPhase.Pending && round != null && !round.IsCancelled()
                         && (wallet.PendingBets?.Count ?? 0) > 0)
                     {
                         var context = wallet.RoundContext ?? wallet.WalletContext
@@ -134,19 +133,49 @@ namespace DoofTroop.Wallet
             if (result?.IsSuccess() != true)
                 throw new InvalidOperationException("Could not schedule wallet callback.");
         }
+        private Task<MessageResult> Recover(GameState wallet)
+        {
+            var context = wallet.RoundContext ?? wallet.WalletContext;
+            if (recovery == null || context == null || wallet.FireworksRoundId == null)
+                throw new InvalidOperationException("Wallet recovery is unavailable.");
+            return recovery.Run(new MonitoringCloseRoundRequest
+            {
+                GameId = context.GameId, Environment = context.Environment,
+                OperatorId = context.OperatorId, PlayerId = context.PlayerId,
+                GameSessionId = wallet.RaceSessionId ?? context.GameSession,
+                RoundId = wallet.FireworksRoundId.Value, BetId = wallet.FireworksBetId
+            }, armCallback: false);
+        }
+
         internal async Task<MessageResult> Advance(RoundRow round, GameState wallet)
         {
+            if (wallet?.WalletContext == null) return null;
+            // Pending payments have a durable snapshot and do not need Supabase
+            // to be available again before retrying the original operation.
+            if (wallet.WalletPhase is Constants.WalletPhase.Locking or Constants.WalletPhase.Paying or Constants.WalletPhase.Refunding)
+            {
+                if (wallet.OperationStartedAt < DateTimeOffset.UtcNow.AddMinutes(-5))
+                    return await Recover(wallet);
+                return null;
+            }
+            if (wallet.WalletPhase == Constants.WalletPhase.Locked
+                && wallet.RecoveryRefundRoundId == wallet.CurrentRoundId)
+                return await Recover(wallet);
             if (round == null || round.Id != wallet.CurrentRoundId
-                || RoundAccess.ValidateChannel(round) != null || wallet.WalletContext == null
+                || RoundAccess.ValidateChannel(round) != null
                 || wallet.WalletPhase is not (Constants.WalletPhase.Pending or Constants.WalletPhase.Locked))
                 return null;
+            if (wallet.WalletPhase == Constants.WalletPhase.Locked && !round.IsCancelled() && !round.IsReadyToSettle()
+                && (wallet.RoundOpenedAt ?? round.CreatedAt) is { } opened
+                && DateTimeOffset.UtcNow - opened >= RoundRecovery.RefundAfter)
+                return await Recover(wallet);
 
             var context = new BaseMessage();
             context.CopyBaseParams(wallet.RoundContext ?? wallet.WalletContext);
             context.ActionId = Guid.NewGuid().ToString();
             context.MessageTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             context.ReplayId = wallet.LastReplayId;
-            if (round.IsCancelled())
+            if (round.IsCancelled() || wallet.RecoveryRefundRoundId == wallet.CurrentRoundId)
                 return await cancel.CancelRoundFrom(context, round.Id);
 
             if (wallet.WalletPhase == Constants.WalletPhase.Pending
