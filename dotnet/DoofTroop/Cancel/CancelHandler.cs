@@ -56,24 +56,25 @@ namespace DoofTroop.Cancel
                 return await Reject(message, "roundId is required.");
             }
 
-            var round = await _rounds.GetRoundByIdAsync(message.RoundId);
-            if (round == null)
+            var state = await _wallet.Load(message.GameSession) ?? new GameState();
+            var recoveryRefund = state.RecoveryRefundRoundId == message.RoundId;
+            var round = recoveryRefund ? null : await _rounds.GetRoundByIdAsync(message.RoundId);
+            if (round == null && !recoveryRefund)
             {
                 return await Reject(message, "Round not found.");
             }
 
-            var channelError = RoundAccess.ValidateChannel(round);
+            var channelError = round == null ? null : RoundAccess.ValidateChannel(round);
             if (channelError != null)
             {
                 return await Reject(message, channelError);
             }
 
-            if (!round.IsCancelled())
+            if (!recoveryRefund && !round.IsCancelled())
             {
                 return await Reject(message, "Supabase round is not CANCELLED.");
             }
 
-            var state = await _wallet.Load(message.GameSession) ?? new GameState();
             var bindError = SessionGuard.ValidateRoundAndApply(state, message);
             if (bindError != null)
             {
@@ -156,7 +157,7 @@ namespace DoofTroop.Cancel
             state.WalletPhase = Constants.WalletPhase.Refunding;
             state.OperationStartedAt = DateTimeOffset.UtcNow;
             state.LastActionId = message.ActionId;
-            state.RoundStatusSnapshot = round.Status;
+            state.RoundStatusSnapshot = recoveryRefund ? "RECOVERY_REFUND" : round.Status;
             if (!await _wallet.Save(message.GameSession, state))
             {
                 return await Reject(message, "Could not persist the refund before paying it.");
@@ -173,6 +174,22 @@ namespace DoofTroop.Cancel
 
             // Keep Fireball's winning-paid callback for the game state machine, but ask
             // the QTech adapter to roll back the original withdrawal rather than record a win.
+            var paymentContext = RefundPaymentContext(message, state);
+            var win = await _fireworks.PayWin(
+                FireballConstants.WinningType.SPIN,
+                state.OperatorBetId,
+                refundCents,
+                paymentContext,
+                betId: state.FireworksBetId,
+                roundId: state.FireworksRoundId,
+                roundClosed: true,
+                winId: state.LastWinId, transactionId: state.LastWinId);
+
+            return win ?? MessageResult.ErrorResult("Refund outcome unknown.", message.ActionId);
+        }
+
+        internal static BaseMessage RefundPaymentContext(BaseMessage message, GameState state)
+        {
             var paymentContext = RaceSessions.PaymentContext(message, state);
             var verifiedContext = state.RoundContext ?? state.WalletContext;
             if (verifiedContext?.Extra?.TryGetValue("qtechProvider", out var provider) == true && provider == "true")
@@ -185,17 +202,7 @@ namespace DoofTroop.Cancel
                 };
                 paymentContext = rollbackContext;
             }
-            var win = await _fireworks.PayWin(
-                FireballConstants.WinningType.SPIN,
-                state.OperatorBetId,
-                refundCents,
-                paymentContext,
-                betId: state.FireworksBetId,
-                roundId: state.FireworksRoundId,
-                roundClosed: true,
-                winId: state.LastWinId);
-
-            return win ?? MessageResult.ErrorResult("Refund outcome unknown.", message.ActionId);
+            return paymentContext;
         }
 
         private async Task<MessageResult> Reject(BaseMessage message, string text)

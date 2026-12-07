@@ -65,6 +65,9 @@ namespace DoofTroop.Settlement
                 return await Reject(message, bindError);
             }
 
+            if (state.RecoveryRefundRoundId == message.RoundId)
+                return await Reject(message, "Recovery has committed this round to a refund.");
+
             if (state.CurrentRoundId == message.RoundId
                 && state.WalletPhase == Constants.WalletPhase.Settled
                 && state.LastSettlement != null)
@@ -198,7 +201,7 @@ namespace DoofTroop.Settlement
                 betId: state.FireworksBetId,
                 roundId: state.FireworksRoundId,
                 roundClosed: true,
-                winId: state.LastWinId);
+                winId: state.LastWinId, transactionId: state.LastWinId);
 
             return win ?? MessageResult.ErrorResult("Payment outcome unknown.", message.ActionId);
         }

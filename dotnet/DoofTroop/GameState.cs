@@ -12,6 +12,8 @@ namespace DoofTroop
         public bool IsGameOver;
 
         public string CurrentRoundId;
+        public DateTimeOffset? RoundOpenedAt;
+        public string RecoveryRefundRoundId;
         public string RaceSessionId;
         public string RoundStatusSnapshot;
         public bool? TestMoneyOnly;

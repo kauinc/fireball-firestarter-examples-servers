@@ -34,6 +34,7 @@ namespace DoofTroop
             services.AddLogging(logging => logging.AddFilter("Fireball.Fireworks", LogLevel.None));
             services.AddSingleton<RoundWalletStore>();
             services.AddSingleton<IWalletStore>(provider => provider.GetRequiredService<RoundWalletStore>());
+            services.AddSingleton<RoundRecovery>();
             services.AddSingleton<RoundWalletWorker>();
             services.AddSingleton<RaceSessions>();
             services.AddHttpClient<ISupabaseRoundsClient, SupabaseRoundsClient>();
@@ -58,14 +59,16 @@ namespace DoofTroop
         private readonly IGame _game;
         private readonly RoundWalletWorker _worker;
         private readonly RoundWalletStore _wallet;
+        private readonly RoundRecovery _recovery;
 
-        public Function(ILogger<Function> logger, IFireworks fireworks, IGame game, RoundWalletWorker worker, RoundWalletStore wallet)
+        public Function(ILogger<Function> logger, IFireworks fireworks, IGame game, RoundWalletWorker worker, RoundWalletStore wallet, RoundRecovery recovery = null)
         {
             _logger = logger;
             _fireworks = fireworks;
             _game = game;
             _worker = worker;
             _wallet = wallet;
+            _recovery = recovery;
         }
 
         public async Task HandleAsync(
@@ -99,6 +102,16 @@ namespace DoofTroop
                 if (token?.Type != JTokenType.String) return;
                 var name = token.Value<string>();
                 if (!MatchesGameTopic(source, ReadString(envelope, "GameId"), ReadString(envelope, "Environment"))) return;
+                if (name == RoundRecovery.MessageName)
+                {
+                    // Monitoring requests have GameSessionId and ledger RoundId; they
+                    // are not browser BaseMessages and must not go through SDK parsing.
+                    // Recovery independently checks every identifier against durable state.
+                    if (_recovery == null) throw new InvalidOperationException("Recovery handler unavailable.");
+                    var recovered = await _recovery.Run(envelope.ToObject<MonitoringCloseRoundRequest>(), cancellationToken);
+                    _logger.LogInformation("[DoofTroop] Recovery processed. Success: {Success}", recovered?.IsSuccess() == true);
+                    return;
+                }
                 if (name == RoundWalletWorker.CallbackName)
                 {
                     var sessionId = ReadString(envelope, "GameSession");

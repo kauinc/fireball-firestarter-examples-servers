@@ -175,6 +175,8 @@ namespace DoofTroop.Lock
 
             state.CurrentRoundId = roundId;
             state.RoundStatusSnapshot = round.Status;
+            state.RoundOpenedAt = DateTimeOffset.UtcNow;
+            state.RecoveryRefundRoundId = null;
             state.WalletPhase = Constants.WalletPhase.Locking;
             state.OperationStartedAt = DateTimeOffset.UtcNow;
             state.LastActionId = message.ActionId;
@@ -197,7 +199,7 @@ namespace DoofTroop.Lock
 
             _logger.Log($"PlaceBet round={roundId} stakeRgs={stakeRgs} mode={message.GameMode}");
             return await _fireworks.PlaceBet(FireballConstants.BetType.SPIN, stakeRgs, RaceSessions.PaymentContext(message, state),
-                betId: state.FireworksBetId, roundId: state.FireworksRoundId);
+                betId: state.FireworksBetId, roundId: state.FireworksRoundId, transactionId: state.FireworksBetId);
         }
 
         public async Task<MessageResult> OnBetPlaced(IntegrationBetPlaced message)
