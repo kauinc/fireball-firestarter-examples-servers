@@ -1,6 +1,7 @@
-namespace BlackJackMultiplayer;
-
-public class MatchGameState
+namespace BlackJackMultiplayer
 {
-    public string Type = GameConst.MatchStateType;
+    public class MatchGameState
+    {
+        public string Type = GameConst.MatchStateType;
+    }
 }

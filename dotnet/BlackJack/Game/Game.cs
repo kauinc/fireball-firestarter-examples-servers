@@ -15,6 +15,8 @@ namespace BlackJackMultiplayer
     public interface IGame
     {
         Task<MessageResult> TrySearchMatch(MatchSearchRequest message);
+        Task<MessageResult> CancelSearchMatch(MatchSearchCancel message);
+        Task<MessageResult> TryStartMatch(MatchStartMessage message);
         Task<MessageResult> OnBetPlaced(IntegrationBetPlaced message);
         Task<MessageResult> OnBetRejected(ErrorMessage message);
         Task<MessageResult> OnWinConfirmed(IntegrationWinningPaid message);
@@ -39,13 +41,56 @@ namespace BlackJackMultiplayer
         public async Task<MessageResult> TrySearchMatch(MatchSearchRequest message)
         {
             _logger.Log($"search: request = {message.ToJson()}");
+            var gameState = await _fireworks.GetGameState<MainGameState>(message.GameSession);
+            if (gameState.SearchState != MatchSearchState.None)
+            {
+                var reason = $"Can't search match, status is {gameState.SearchState}";
+                _logger.LogError($"search: error = {reason}");
+                var error = new ErrorMessage(GameMessages.SEARCH_MATCH_ERROR, ErrorCode.Default, reason, message);
+                return await _fireworks.SendErrorToClient(error);
+            }
+            
             var bets = new List<int>() { (int)message.BetAmount };
             var criteria = new List<string>();
             var settings = new Dictionary<string, string>();
             var result = await _multiplayer.StartSearchMatch(bets, criteria, GameConst.PlayersMinNum, GameConst.PlayersMaxNum, settings, message);
-
+            if (result.IsSuccess())
+            {
+                gameState.SearchState = MatchSearchState.Searching;
+                await _fireworks.SaveGameState(message.GameSession, gameState);
+            }
+            
             var matchSearchMessage = new MatchSearchResult(result.IsError() ? MatchSearchState.Failed : MatchSearchState.Searching, null, message);
             return await _fireworks.SendMessageToClient(matchSearchMessage);
+        }
+
+        public async Task<MessageResult> CancelSearchMatch(MatchSearchCancel message)
+        {
+            _logger.Log($"cancel: request = {message.ToJson()}");
+            var gameState = await _fireworks.GetGameState<MainGameState>(message.GameSession);
+            if (gameState.SearchState != MatchSearchState.Searching)
+            {
+                var reason = $"Can't cancel search match, status is {gameState.SearchState}";
+                _logger.LogError($"search: error = {reason}");
+                var error = new ErrorMessage(GameMessages.SEARCH_MATCH_ERROR, ErrorCode.Default, reason, message);
+                return await _fireworks.SendErrorToClient(error);
+            }
+
+            var result = await _multiplayer.CancelSearchMatch(message.OperatorPlayerId, message);
+            if (result.IsSuccess())
+            {
+                gameState.SearchState = MatchSearchState.None;
+                await _fireworks.SaveGameState(message.GameSession, gameState);
+            }
+            
+            var matchSearchMessage = new MatchSearchResult(result.IsError() ? MatchSearchState.Failed : MatchSearchState.Searching, null, message);
+            return await _fireworks.SendMessageToClient(matchSearchMessage);
+        }
+
+        public async Task<MessageResult> TryStartMatch(MatchStartMessage message)
+        {
+            _logger.Log($"start: request = {message.ToJson()}");
+            return await _multiplayer.BroadcastMessage(message.GetPlayers().Select(p => p.PlayerId).ToList(), message);
         }
         
         public async Task<MessageResult> OnBetPlaced(IntegrationBetPlaced message)

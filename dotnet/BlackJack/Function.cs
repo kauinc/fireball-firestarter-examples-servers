@@ -6,6 +6,7 @@ using Fireball.Fireworks;
 using Fireball.Fireworks.Core;
 using Fireball.Fireworks.IntegrationModule;
 using Fireball.Fireworks.Models;
+using Fireball.Fireworks.MultiplayerModule;
 using Google.Cloud.Functions.Framework;
 using Google.Cloud.Functions.Hosting;
 using Google.Events.Protobuf.Cloud.PubSub.V1;
@@ -84,6 +85,10 @@ namespace BlackJackMultiplayer
                     
                     case GameMessages.SEARCH_MATCH_REQUEST:
                         return await _game.TrySearchMatch(result.ToMessage<MatchSearchRequest>());
+                    case GameMessages.SEARCH_MATCH_CANCEL:
+                        return await _game.CancelSearchMatch(result.ToMessage<MatchSearchCancel>());
+                    case FireballConstants.MessagesNames.MULTIPLAYER_MATCH_START:
+                        return await _game.TryStartMatch(result.ToMessage<MatchStartMessage>());
                     case FireballConstants.MessagesNames.BET_PLACED:
                         return await _game.OnBetPlaced(result.ToMessage<IntegrationBetPlaced>());
                     case FireballConstants.MessagesNames.BET_PLACE_REJECTED:

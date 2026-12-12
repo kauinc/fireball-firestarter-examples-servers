@@ -1,8 +1,5 @@
-﻿using System.Collections.Generic;
-
-namespace BlackJackMultiplayer
+﻿namespace BlackJackMultiplayer
 {
-
     public class MainGameState
     {
         public string Type = GameConst.MainStateType;
