@@ -8,6 +8,8 @@ namespace BlackJackMultiplayer
         Searching = 1,
         Completed = 2,
         Failed = 3,
+        Canceling = 4,
+        Cancelled = 5,
     }
     
     public class MatchSearchResult : BaseMessage

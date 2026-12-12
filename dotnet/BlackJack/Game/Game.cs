@@ -83,7 +83,7 @@ namespace BlackJackMultiplayer
                 await _fireworks.SaveGameState(message.GameSession, gameState);
             }
             
-            var matchSearchMessage = new MatchSearchResult(result.IsError() ? MatchSearchState.Failed : MatchSearchState.Searching, null, message);
+            var matchSearchMessage = new MatchSearchResult(result.IsError() ? MatchSearchState.Failed : MatchSearchState.Cancelled, null, message);
             return await _fireworks.SendMessageToClient(matchSearchMessage);
         }
 
