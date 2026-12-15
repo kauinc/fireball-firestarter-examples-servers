@@ -102,6 +102,7 @@ namespace DoofTroop.Wallet
         {
             if (!_claims.TryGetValue(state, out var claim) || claim.Session != sessionId)
                 return false;
+            await RaceReplayPersistence.Save(multiplayer, sessionId, state, replayId);
             var saved = await multiplayer.SaveGameStateForReplay(sessionId, state, replayId, claim.LockId);
             if (saved) _claims.Remove(state);
             return saved;

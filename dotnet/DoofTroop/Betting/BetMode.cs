@@ -201,9 +201,43 @@ namespace DoofTroop.Betting
                     .ToList();
             }
 
-            return DefaultMoneyChips;
+            var fallbackRate = CurrencyRate(message);
+            return DefaultMoneyChips.Select(v => BetMath.RoundMoney(v * fallbackRate)).ToList();
         }
 
+        // Stored stacks are sums of validated PlaceChip denominations, not single chips.
+        // Check representability without allowing arbitrary denominations on incoming commands.
+        public static bool IsAllowedStackAmount(BaseMessage message, decimal value)
+        {
+            if (value <= 0 || BetMath.RoundMoney(value) != value || value > MaxBetPerTarget(message))
+                return false;
+            var target = checked((long)(value * 100m));
+            var coins = AllowedChipFaces(message).Where(v => v > 0 && v <= value)
+                .Select(v => checked((long)(v * 100m))).Where(v => v > 0).Distinct().OrderBy(v => v).ToArray();
+            if (coins.Length == 0) return false;
+            var minimum = coins[0];
+            if (target % minimum == 0) return true;
+            // Shortest representable sum for each residue modulo the smallest chip.
+            // Any remainder can then be made up by adding that smallest chip.
+            var distances = new Dictionary<long, long> { [0] = 0 };
+            var queue = new PriorityQueue<long, long>();
+            queue.Enqueue(0, 0);
+            while (queue.TryDequeue(out var residue, out var sum))
+            {
+                if (distances[residue] != sum) continue;
+                if (residue == target % minimum) return true;
+                foreach (var coin in coins)
+                {
+                    if (coin > target - sum) continue;
+                    var next = sum + coin;
+                    var nextResidue = next % minimum;
+                    if (distances.TryGetValue(nextResidue, out var known) && known <= next) continue;
+                    distances[nextResidue] = next;
+                    queue.Enqueue(nextResidue, next);
+                }
+            }
+            return false;
+        }
         public static bool IsAllowedChipValue(BaseMessage message, decimal value)
         {
             if (value <= 0) return false;
