@@ -124,7 +124,7 @@ namespace DoofTroop.Betting
 
                 foreach (var chip in bet.Chips ?? Enumerable.Empty<ChipFace>())
                 {
-                    if (chip == null || !BetMode.IsAllowedChipValue(message, chip.Value))
+                    if (chip == null || (chip.Count ?? 1) <= 0 || !BetMode.IsAllowedStackAmount(message, chip.Value))
                     {
                         return "Invalid chip value.";
                     }
