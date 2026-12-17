@@ -300,7 +300,7 @@ namespace DoofTroop.Lock
                 new ErrorMessage(
                     Constants.Messages.BetsRejected,
                     message.Code,
-                    "Bet placement rejected.",
+                    OperatorErrorText.ForBetReject(message.Reason),
                     message));
         }
 
