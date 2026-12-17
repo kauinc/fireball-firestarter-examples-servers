@@ -177,6 +177,7 @@ namespace DoofTroop.Auth
         {
             _logger.LogError("Authentication rejected.");
             error.GameSession = null;
+            error.Reason = OperatorErrorText.ForAuthReject(error.Reason);
             return await _fireworks.SendErrorToClient(error, ErrorCode.Authentication);
         }
 
